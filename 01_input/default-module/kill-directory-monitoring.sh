@@ -7,11 +7,12 @@ if [[ "$1" == "-h" || "$1" == "--help" ]]; then
 fi
 
 uid=$(id -u)
-pids=$(ps --user "$uid" -o pid=,comm= | awk '$2=="DirectoryCreatedWatcher" {print $1}')
+username=$(id -un)
+pids=$(ps aux | grep -i DirectoryCreatedWatcher | grep -v grep | awk -v user="$username" '$1==user {print $2}')
 
 if [ -n "$pids" ]; then
   kill $pids
-  echo "Killed processes: $pids"
+  echo "Killed DirectoryCreatedWatcher processes: $pids"
 else
   echo "No DirectoryCreatedWatcher processes found."
 fi
