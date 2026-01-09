@@ -12,7 +12,7 @@ set -e
 # qsm / fgatir / t1 are found, these are used preferentially
 qsm_name_should_match="*QSM*"
 fgatir_name_should_match="*FGATIR*"
-t1_name_should_match="*ADNI*"
+t1_name_should_match="*T1*"
 
 # Set Paths
 dir_of_this_script=$(realpath $(dirname "$BASH_SOURCE[0]"))
@@ -103,7 +103,7 @@ CheckDataFormat() {
         Log "Detected real/imaginary format - using real/imag processing"
         data_format="realimag"
     else
-        Log "No real/imaginary format detected - using standard processing"
+        Log "Using standard processing format"
         data_format="standard"
     fi
 }
@@ -152,6 +152,11 @@ FindAndRenameSequenceDir "$dir_t1" "T1-MPRAGE" "$t1_name_should_match"
 Log "Detecting data format..."
 CheckDataFormat "$dir_organised_dicoms"
 Log "Data format detected: $data_format"
+
+# # kill the directory monitoring process
+Log "Killing directory monitoring process..."
+cd /tmp
+bash "$dir_of_this_script/../../01_input/default-module/kill-directory-monitoring.sh"
 
 # Run the input-callback script with the data format
 Log "Calling input-callback..."
