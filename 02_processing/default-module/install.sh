@@ -29,7 +29,7 @@ InstallDcm2niix() {
     
     # Download and extract
     echo "Downloading dcm2niix"
-    cd "$dir_this_dir"
+    cd "$dir_this_module"
     curl -L "$url_dcm2niix" -o dcm2niix.zip
     unzip -o dcm2niix.zip
     chmod +x dcm2niix
