@@ -1,0 +1,45 @@
+# Temporary and log files
+*.tmp
+*.temp
+nohup.out
+**/nohup.out
+
+# OS files
+.DS_Store
+Thumbs.db
+
+# Container images and archives (built by install.sh)
+*.sif
+*.tar
+*.tar.gz
+*.zip
+
+# DotNet SDK (downloaded by install.sh)
+**/dotnet-sdk/
+dotnet-sdk/
+
+# Python virtual environments (created by install.sh)
+env/
+venv/
+__pycache__/
+*.pyc
+*.pyo
+
+# Binary files and libraries
+*.so
+*.dll
+*.exe
+*.dylib
+
+# Temporary files
+*.tmp
+*.temp
+
+# Create-Dicom binaries
+!03_dicom-generation/default-module/Create-Dicom/**/*.so
+!03_dicom-generation/default-module/Create-Dicom/**/*.dll
+
+# OS files
+.DS_Store
+Thumbs.db
+
