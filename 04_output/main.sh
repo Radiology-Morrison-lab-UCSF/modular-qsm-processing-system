@@ -15,6 +15,10 @@ if [[ ! -d "$dir_processed_dicoms" || ! -d "$dir_raw_qsm" || ! -d "$dir_raw_fgat
 fi
 
 # --- Load required modules ---
+if ! command -v module >/dev/null 2>&1; then
+  source /etc/profile.d/modules.sh 2>/dev/null || \
+  source /usr/share/Modules/init/bash 2>/dev/null
+fi
 module load brain brain-base
 
 # --- Extract SeriesInstanceUIDs ---

@@ -11,7 +11,7 @@ class QSMPostProcessor():
         self.loc_qsm = os.path.join(dir_input_qsmxt,  filename_qsm)
         self.loc_t1_qsmSpace = os.path.join(dir_input_qsmxt,  "t1.nii")
         self.loc_qsm_brainmask = os.path.join(dir_input_qsmxt,  "qsm-brainmask.nii.gz")
-        self.loc_t1ToQSM_mat = os.path.join(dir_output, "t1-to-qsm.mat") 
+        self.loc_t1ToQSM_mat = os.path.join(dir_input_qsmxt, "t1-to-qsm.mat") 
         self.dir_fgatir_dicoms = os.path.join(dir_input_dicoms, "fgatir")
         self.dir_qsm_dicoms = os.path.join(dir_input_dicoms, "qsm")
 
@@ -171,24 +171,71 @@ class QSMPostProcessor():
         if os.path.exists(self.loc_t1ToFgatir_mat):
             print("found:", self.loc_t1ToFgatir_mat, " - Not regenerated")
         else:
-            
+
             print("Registering T1 to fgatir")
-                
+
             fixed = ants.image_read(self.loc_fgatir)
             moving = ants.image_read(self.loc_t1_qsmSpace)
             moving_mask = ants.image_read(self.loc_qsm_brainmask)
 
-            # use affine because ants has a habit of doing better 'not getting stuck' with affine
-            result = ants.registration(fixed, moving, "Affine", 
-                                    moving_mask=moving_mask, 
-                                    mask_all_stages=True, 
-                                    verbose=True)
+            # ----------------------------------------------------------
+            # Compatibility fix for QSMxT
+            #
+            # If the T1 is still in native space, resample it into the
+            # QSM grid using the existing T1->QSM transform.
+            #
+            # STI already provides T1 in QSM space, so this block is
+            # skipped automatically.
+            # ----------------------------------------------------------
+            qsm = self.ITKToAntsIm(self.ReadQSMIm())
 
-            t1_aligned_to_fgatir:ants.ants_image.ANTsImage = result["warpedmovout"]
+            if moving.shape != qsm.shape or moving.spacing != qsm.spacing:
+                print("Detected native-space T1. Resampling into QSM space...")
+                print("Looking for T1->QSM transform:")
+                print("Expected:", self.loc_t1ToQSM_mat)
+                print("Exists?", os.path.exists(self.loc_t1ToQSM_mat))
+                print("Contents of input directory:", os.listdir(os.path.dirname(self.loc_t1_qsmSpace)))
+                print("Contents of output directory:", os.listdir(self.dir_output))
+                
+                transform = ants.read_transform(self.loc_t1ToQSM_mat)
 
-            ants.image_write(t1_aligned_to_fgatir, self.loc_t1_fgatirSpace)
+                moving = ants.apply_ants_transform_to_image(
+                    transform,
+                    moving,
+                    qsm,
+                    interpolation="linear"
+                )
 
-            shutil.move(result["fwdtransforms"][0], self.loc_t1ToFgatir_mat)
+                # Save the corrected T1 so the remainder of the pipeline
+                # uses the QSM-space version.
+                ants.image_write(moving, self.loc_t1_qsmSpace)
+
+                print("Finished resampling T1.")
+                print("New geometry:")
+                print("  shape:", moving.shape)
+                print("  spacing:", moving.spacing)
+
+            # Register T1 to FGATIR
+            result = ants.registration(
+                fixed,
+                moving,
+                "Affine",
+                moving_mask=moving_mask,
+                mask_all_stages=True,
+                verbose=True
+            )
+
+            t1_aligned_to_fgatir = result["warpedmovout"]
+
+            ants.image_write(
+                t1_aligned_to_fgatir,
+                self.loc_t1_fgatirSpace
+            )
+
+            shutil.move(
+                result["fwdtransforms"][0],
+                self.loc_t1ToFgatir_mat
+            )
 
 
     def RegisterToFGATIR(self, im, loc_qsm_fgatirSpace) -> SimpleITK.Image:
