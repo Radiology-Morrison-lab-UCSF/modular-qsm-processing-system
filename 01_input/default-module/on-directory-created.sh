@@ -6,13 +6,14 @@
 set -e
 
 # Search parameters. You can change these as needed to match your sequence names
-# Note that these are not case sensitive. 
-# There is no checking for multiple matching paths so make these specific 
+# Note that these are not case sensitive.
+# There is no checking for multiple matching paths so make these specific
 # and only push data you want processed. Note that if paths exactly matching
 # qsm / fgatir / t1 are found, these are used preferentially
 qsm_name_should_match="*QSM*"
 fgatir_name_should_match="*FGATIR*"
 t1_name_should_match="*T1*"
+#t1_name_should_match="*ADNI*"
 
 # Set Paths
 dir_of_this_script=$(realpath $(dirname "$BASH_SOURCE[0]"))
@@ -27,6 +28,9 @@ dir_organised_dicoms=$(mktemp -d "$shared_tmp_root/organized.XXXXXX") # MUST be 
 dir_fgatir="$dir_organised_dicoms/fgatir/" # Do not change
 dir_qsm="$dir_organised_dicoms/qsm/" # Do not change
 dir_t1="$dir_organised_dicoms/t1/" # Do not change
+
+scanner_vendor="unknown"
+merge_qsm_dirs="false"
 
 # Functions
 CheckInputArguments() {
@@ -62,7 +66,7 @@ CheckDirFound() {
     if [ -z "${1:-}" ] || [ ! -d "$1" ]; then
         LogError "Error: directory for $2 could not be found. Provided: $1"
         exit 1
-    fi    
+    fi
 }
 
 DeleteFilesOnly() {
@@ -76,13 +80,50 @@ DeleteFilesOnly() {
 
 }
 
+GetScannerVendor() {
+    local search_dir="$1"
+    local first_dicom
+    local vendor_value
+
+    Log "Detecting scanner vendor from DICOM header..."
+
+    first_dicom=$(find "$search_dir" -type f 2>/dev/null | head -n 1)
+    if [ -z "${first_dicom:-}" ]; then
+        Log "Warning: could not find any DICOM file to inspect for vendor"
+        scanner_vendor="unknown"
+        return
+    fi
+
+    if command -v dcmdump >/dev/null 2>&1; then
+        vendor_value=$(dcmdump +P 0008,0070 "$first_dicom" 2>/dev/null | head -n 1 | sed -E 's/.*\[(.*)\].*/\1/' || true)
+    else
+        Log "Warning: dcmdump not available; cannot read manufacturer tag"
+        scanner_vendor="unknown"
+        return
+    fi
+
+    vendor_value=$(echo "$vendor_value" | tr '[:upper:]' '[:lower:]' | xargs)
+    if [ -z "${vendor_value:-}" ]; then
+        vendor_value="unknown"
+    fi
+
+    scanner_vendor="$vendor_value"
+    Log "Scanner vendor detected from 0008,0070: $scanner_vendor"
+
+    if [[ "$scanner_vendor" == *siemens* ]]; then
+        merge_qsm_dirs="true"
+    else
+        merge_qsm_dirs="false"
+    fi
+}
+
 CheckDataFormat() {
     # Check if dcm2niix produces real/imaginary files to determine data format
     local dir_to_check="$1"
     local temp_dir=$(mktemp -d)
-    
+
     Log "Checking for real/imaginary format using dcm2niix on: $dir_to_check"
-    
+
     # Check if dcm2niix is available
     if ! command -v "$dir_of_this_script/dcm2niix" >/dev/null 2>&1; then
         Log "Warning: dcm2niix not available to check for real/imaginary format"
@@ -90,19 +131,19 @@ CheckDataFormat() {
         data_format="unknown"
         return
     fi
-    
+
     # Run dcm2niix on the directory to see what it produces
     cd "$temp_dir"
     "$dir_of_this_script/dcm2niix" -f "%s" "$dir_to_check" >/dev/null 2>&1
-    
+
     # Check if any files with "real" or "imaginary" in the name were created
     # dcm2niix creates files in the source directory, not the current directory
     local has_real_imag=$(find "$dir_to_check" -name "*real*" -o -name "*imaginary*" 2>/dev/null | wc -l)
     Log "Found $has_real_imag real/imaginary files"
-    
+
     # Clean up temp directory
     rm -rf "$temp_dir"
-    
+
     if [ "$has_real_imag" -gt 0 ]; then
         Log "Detected real/imaginary format - using real/imag processing"
         data_format="realimag"
@@ -133,11 +174,41 @@ FindAndRenameSequenceDir() {
         # Found an exact match. Use preferentially
         Log "Found $description directory with exact match: $dir_destination"
     else
-        local dir_best_guess=$(find "$dir_organised_dicoms" -type d -iname "$search_pattern" 2>/dev/null | tail -n 1)
+        local dir_best_guess=$(find "$dir_organised_dicoms" -type d -iname "$search_pattern" 2>/dev/null | sort | tail -n 1)
         CheckDirFound "$dir_best_guess" "$description"
         Log "Best Guess at $description directory: $dir_best_guess"
         mv "$dir_best_guess" "$dir_destination"
     fi
+}
+
+FindAndMergeSequenceDirs() {
+    # QSM Siemens exports often split one acquisition into magnitude and phase
+    # series. Keep all matching converted series together for QSMxT.
+    local dir_destination="$1"
+    local description="$2"
+    local search_pattern="$3"
+    local source_basename
+    source_basename=$(basename "$dir_created")
+
+    if [ -d "$dir_destination" ]; then
+        Log "Found $description directory with exact match: $dir_destination"
+        return
+    fi
+
+    mapfile -t dirs_best_guess < <(find "$dir_organised_dicoms" -type d -iname "$search_pattern" ! -path "$dir_organised_dicoms/$source_basename/*" 2>/dev/null | sort)
+
+    if [ "${#dirs_best_guess[@]}" -eq 0 ]; then
+        CheckDirFound "" "$description"
+    fi
+
+    Log "Best Guess at $description directories: ${dirs_best_guess[*]}"
+    mkdir -p "$dir_destination"
+
+    local dir_best_guess
+    for dir_best_guess in "${dirs_best_guess[@]}"; do
+        find "$dir_best_guess" -mindepth 1 -maxdepth 1 -exec mv -t "$dir_destination" {} +
+        rmdir "$dir_best_guess" 2>/dev/null || true
+    done
 }
 
 
@@ -147,8 +218,17 @@ CheckInputArguments "$@"
 # Organise the dicoms
 OrganiseDicoms
 
+# Read scanner vendor from DICOM header before deciding whether to merge QSM directories
+GetScannerVendor "$dir_created"
+
 # Find and rename the sequence directories
-FindAndRenameSequenceDir "$dir_qsm" "QSM" "$qsm_name_should_match"
+if [ "$merge_qsm_dirs" = "true" ]; then
+    Log "Siemens vendor detected; merging QSM series directories"
+    FindAndMergeSequenceDirs "$dir_qsm" "QSM" "$qsm_name_should_match"
+else
+    Log "Non-Siemens vendor detected; using single QSM directory rename path"
+    FindAndRenameSequenceDir "$dir_qsm" "QSM" "$qsm_name_should_match"
+fi
 FindAndRenameSequenceDir "$dir_fgatir" "FGATIR" "$fgatir_name_should_match"
 FindAndRenameSequenceDir "$dir_t1" "T1-MPRAGE" "$t1_name_should_match"
 
