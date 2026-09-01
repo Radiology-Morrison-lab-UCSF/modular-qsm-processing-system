@@ -12,6 +12,7 @@ class QSMPostProcessor():
         self.loc_t1_qsmSpace = os.path.join(dir_input_qsmxt,  "t1.nii")
         self.loc_qsm_brainmask = os.path.join(dir_input_qsmxt,  "qsm-brainmask.nii.gz")
         self.loc_t1ToQSM_mat = os.path.join(dir_input_qsmxt, "t1-to-qsm.mat") 
+        self.loc_t1_resampled_qsmSpace = os.path.join(dir_output, "t1-resampled-to-qsm.nii")
         self.dir_fgatir_dicoms = os.path.join(dir_input_dicoms, "fgatir")
         self.dir_qsm_dicoms = os.path.join(dir_input_dicoms, "qsm")
 
@@ -198,6 +199,7 @@ class QSMPostProcessor():
                 print("Contents of output directory:", os.listdir(self.dir_output))
                 
                 transform = ants.read_transform(self.loc_t1ToQSM_mat)
+                transform = transform.invert()
 
                 moving = ants.apply_ants_transform_to_image(
                     transform,
@@ -206,9 +208,13 @@ class QSMPostProcessor():
                     interpolation="linear"
                 )
 
-                # Save the corrected T1 so the remainder of the pipeline
-                # uses the QSM-space version.
-                ants.image_write(moving, self.loc_t1_qsmSpace)
+                # Save the corrected T1 to its own file (never overwrite the
+                # QSMxT-produced t1.nii - a fixed, reused working directory
+                # combined with QSMxT's "skip if output already exists" cache
+                # check could otherwise cause a later run to treat this
+                # resampled file as fresh QSMxT output).
+                ants.image_write(moving, self.loc_t1_resampled_qsmSpace)
+                self.loc_t1_qsmSpace = self.loc_t1_resampled_qsmSpace
 
                 print("Finished resampling T1.")
                 print("New geometry:")

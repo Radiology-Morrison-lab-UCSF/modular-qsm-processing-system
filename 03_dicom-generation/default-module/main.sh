@@ -299,22 +299,23 @@ if int(size[0]) != n_slices:
         f"QSM x-size {size[0]} does not match reference slice count {n_slices}."
     )
 
-# Build one global linear mapping so the float QSM values are visible in 16-bit DICOM.
+# Build a display-only 16-bit QSM image using a robust percentile window.
+# This keeps the export self-contained without matching the FGATIR histogram.
 qsm_vol = sitk.GetArrayViewFromImage(qsm_img).astype(np.float32)
 finite = qsm_vol[np.isfinite(qsm_vol)]
 if finite.size == 0:
     raise RuntimeError("QSM volume contains no finite voxels for Siemens export.")
-display_lo = float(np.min(finite))
-display_hi = float(np.max(finite))
-if not np.isfinite(display_lo) or not np.isfinite(display_hi) or display_hi <= display_lo:
-    display_lo = float(np.nanmin(finite))
-    display_hi = float(np.nanmax(finite))
-    if display_hi <= display_lo:
-        display_hi = display_lo + 1.0
-display_slope = (display_hi - display_lo) / 65535.0
-if display_slope <= 0 or not np.isfinite(display_slope):
-    raise RuntimeError("Invalid Siemens display scaling computed for QSM export.")
-print(f"Siemens DICOM export scaling: lo={display_lo:.6f}, hi={display_hi:.6f}, slope={display_slope:.8e}")
+
+qsm_lo, qsm_hi = np.percentile(finite, [0.5, 99.5])
+qsm_lo = float(qsm_lo)
+qsm_hi = float(qsm_hi)
+if not np.isfinite(qsm_lo) or not np.isfinite(qsm_hi) or qsm_hi <= qsm_lo:
+    qsm_lo = float(np.min(finite))
+    qsm_hi = float(np.max(finite))
+    if qsm_hi <= qsm_lo:
+        qsm_hi = qsm_lo + 1.0
+display_range = qsm_hi - qsm_lo
+print(f"Siemens QSM display range: lo={qsm_lo:.6f}, hi={qsm_hi:.6f}")
 
 series_uid = generate_uid()
 series_desc = "QSM-Aligned-To-FGATIR"
@@ -373,10 +374,16 @@ for i, ref_path in enumerate(ref_paths):
     slice_arr = np.flipud(slice_arr)
     slice_arr = np.fliplr(slice_arr)
     q = np.asarray(slice_arr, dtype=np.float32)
-    q = np.clip(q, display_lo, display_hi)
-    q = np.round((q - display_lo) / display_slope).astype(np.uint16)
-    ds.RescaleIntercept = str(display_lo)
-    ds.RescaleSlope = str(display_slope)
+    q = np.clip(q, qsm_lo, qsm_hi)
+    q = np.round((q - qsm_lo) * (65535.0 / display_range)).astype(np.uint16)
+
+    # Make the export self-contained for viewers that ignore or poorly handle rescale tags.
+    ds.RescaleIntercept = "0"
+    ds.RescaleSlope = "1"
+    ds.WindowCenter = "32768"
+    ds.WindowWidth = "65535"
+    ds.SmallestImagePixelValue = int(q.min())
+    ds.LargestImagePixelValue = int(q.max())
   
     ds.PixelData = np.ascontiguousarray(q).tobytes()
 
@@ -389,14 +396,15 @@ else
   dotnet "$loc_create_dicom" "$reference_dicom" "$loc_processed_qsm" "$dir_dicoms_out" "QSM-Aligned-To-FGATIR" --normalise
 fi
 
-echo "Running post-processing to add QSM tags"
-
 in_abs="$(realpath "$dir_dicoms_out")"
 rescaled_dir="${in_abs%/}-rescaled"
 mkdir -p "$rescaled_dir"
 
-apptainer exec --cleanenv \
-  --bind "$in_abs":/in \
-  --bind "$rescaled_dir":/out \
-  "$loc_qsm_apptainer_image" \
-  python3 /opt/rescale-qsm-dicoms.py /in /out
+if [[ "${SKIP_QSM_RESCALE:-0}" == "1" ]]; then
+  echo "Skipping final QSM rescale/tagging step for this run."
+  echo "Copying CreateDicom output into: $rescaled_dir"
+  find "$in_abs" -maxdepth 1 -type f \( -iname '*.dcm' -o -iname '*.IMA' -o -iname '*.ima' \) -exec cp -n {} "$rescaled_dir"/ \;
+else
+  echo "Running post-processing to add QSM tags"
+  apptainer exec --cleanenv     --bind "$in_abs":/in     --bind "$rescaled_dir":/out     "$loc_qsm_apptainer_image"     python3 /opt/rescale-qsm-dicoms.py /in /out
+fi
