@@ -137,6 +137,7 @@ RunQSMXTPipeline() {
       "$loc_qsm_apptainer_image" \
       --dicoms "/working/$dir_dicoms_raw_relative" \
       --out "/working/$dir_qsmxt_out_relative" \
+      --tmp "/working/tmp" \
       --realimag_ge
   else
     echo "Running QSMxT pipeline for standard format"
@@ -157,6 +158,7 @@ RunQSMXTPipeline() {
       "$loc_qsm_apptainer_image" \
       --dicoms "/working/$dir_dicoms_raw_relative" \
       --out "/working/$dir_qsmxt_out_relative"
+      --tmp "/working/tmp"
   fi
 }
 RunSTIContainerPreprocessing() {
@@ -288,22 +290,15 @@ CheckInputPathsShared() {
 }
 CheckInputPathsShared
 
-# SLURM wrapper (ADD HERE)
 ###############################################################
-# Run heavy processing on a SLURM compute node
+# SLURM wrapper disabled
+#
+# Processing currently runs directly on the host because
+# SLURM increased processing time during pipeline testing.
 ###############################################################
-#export SKIP_SLURM=1
-SKIP_SLURM="${SKIP_SLURM:-}"
-if [[ -z "$SKIP_SLURM" ]] && command -v srun >/dev/null 2>&1 && [[ -z "$SLURM_JOB_ID" ]]; then
-    echo "Launching compute node via SLURM..."
 
-    exec srun \
-        -c 4 \
-        --mem=32G \
-        -t 04:00:00 \
-        bash "$0" "$@"
-fi
-echo "Running on host: $(hostname)"
+echo "Running directly on host: $(hostname)"
+
 CreateWorkingDir
 trap CleanupWorkingDir EXIT INT TERM
 
