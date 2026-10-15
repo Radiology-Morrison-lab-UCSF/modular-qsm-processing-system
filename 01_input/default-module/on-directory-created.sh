@@ -13,7 +13,7 @@ set -e
 qsm_name_should_match="*QSM*"
 fgatir_name_should_match="*FGATIR*"
 t1_name_should_match="*T1*"
-#t1_name_should_match="*ADNI*"
+t1_fallback_name_should_match="*SPGR*"
 
 # Set Paths
 dir_of_this_script=$(realpath $(dirname "$BASH_SOURCE[0]"))
@@ -181,6 +181,35 @@ FindAndRenameSequenceDir() {
     fi
 }
 
+FindAndRenameT1Dir() {
+    # Prefer an exact t1/ directory if one already exists.
+    if [ -d "$dir_t1" ]; then
+        Log "Found T1-MPRAGE directory with exact match: $dir_t1"
+        return
+    fi
+
+    # First preference: normal T1 naming.
+    local dir_best_guess
+    dir_best_guess=$(find "$dir_organised_dicoms" -type d -iname "$t1_name_should_match" 2>/dev/null | tail -n 1)
+
+    if [ -n "$dir_best_guess" ] && [ -d "$dir_best_guess" ]; then
+        Log "Best Guess at T1-MPRAGE directory: $dir_best_guess"
+        mv "$dir_best_guess" "$dir_t1"
+        return
+    fi
+
+    # Fallback: ADNI anatomical scan.
+    dir_best_guess=$(find "$dir_organised_dicoms" -type d -iname "$t1_fallback_name_should_match" 2>/dev/null | tail -n 1)
+
+    if [ -n "$dir_best_guess" ] && [ -d "$dir_best_guess" ]; then
+        Log "No T1-named series found. Using ADNI scan as T1: $dir_best_guess"
+        mv "$dir_best_guess" "$dir_t1"
+        return
+    fi
+
+    LogError "Error: neither a T1 nor ADNI anatomical directory could be found."
+}
+
 FindAndMergeSequenceDirs() {
     # QSM Siemens exports often split one acquisition into magnitude and phase
     # series. Keep all matching converted series together for QSMxT.
@@ -230,7 +259,7 @@ else
     FindAndRenameSequenceDir "$dir_qsm" "QSM" "$qsm_name_should_match"
 fi
 FindAndRenameSequenceDir "$dir_fgatir" "FGATIR" "$fgatir_name_should_match"
-FindAndRenameSequenceDir "$dir_t1" "T1-MPRAGE" "$t1_name_should_match"
+FindAndRenameT1Dir
 
 # Check if real/imaginary data format
 Log "Detecting data format..."
