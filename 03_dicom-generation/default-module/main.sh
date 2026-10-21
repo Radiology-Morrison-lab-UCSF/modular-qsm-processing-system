@@ -408,3 +408,97 @@ else
   echo "Running post-processing to add QSM tags"
   apptainer exec --cleanenv     --bind "$in_abs":/in     --bind "$rescaled_dir":/out     "$loc_qsm_apptainer_image"     python3 /opt/rescale-qsm-dicoms.py /in /out
 fi
+
+# =========================================================================
+# Optional FGATIR + QSM hybrid DICOM generation
+# =========================================================================
+
+if [[ "${GENERATE_HYBRID:-0}" == "1" ]]; then
+
+    HYBRID_QSM_OPACITY="${HYBRID_QSM_OPACITY:-0.30}"
+    hybrid_dir="${in_abs%/}-hybrid"
+
+    echo "------------------------------------------------------------"
+    echo "Generating FGATIR-QSM hybrid DICOM series"
+    echo "FGATIR:      $dir_raw_fgatir"
+    echo "QSM:         $rescaled_dir"
+    echo "Output:      $hybrid_dir"
+    echo "QSM opacity: $HYBRID_QSM_OPACITY"
+    echo "------------------------------------------------------------"
+
+    # ---------------------------------------------------------------------
+    # The original scanner FGATIR DICOMs may use JPEG-Lossless compression.
+    # pydicom inside the QSMxT container cannot decode that compression.
+    #
+    # Create a temporary uncompressed copy of the FGATIR series using
+    # gdcmconv on the host. The original FGATIR DICOMs are not modified.
+    # ---------------------------------------------------------------------
+
+    if ! command -v gdcmconv >/dev/null 2>&1; then
+        echo "Error: gdcmconv is required for hybrid generation but was not found."
+        exit 1
+    fi
+
+    hybrid_fgatir_tmp="$(mktemp -d /tmp/qsm-hybrid-fgatir.XXXXXX)"
+
+    echo "Temporarily decompressing FGATIR DICOMs into:"
+    echo "$hybrid_fgatir_tmp"
+
+    hybrid_slice_count=0
+
+    while IFS= read -r -d '' src_dicom; do
+
+        output_dicom="$hybrid_fgatir_tmp/$(basename "$src_dicom")"
+
+        gdcmconv --raw "$src_dicom" "$output_dicom"
+
+        hybrid_slice_count=$((hybrid_slice_count + 1))
+
+    done < <(
+        find "$dir_raw_fgatir" -maxdepth 1 -type f \
+            \( -iname '*.dcm' -o -iname '*.IMA' -o -iname '*.ima' \) \
+            -print0
+    )
+
+    if [[ "$hybrid_slice_count" -eq 0 ]]; then
+        echo "Error: no FGATIR DICOMs were found for hybrid generation."
+        rm -rf "$hybrid_fgatir_tmp"
+        exit 1
+    fi
+
+    echo "Decompressed $hybrid_slice_count FGATIR DICOM slices."
+
+    # ---------------------------------------------------------------------
+    # Run hybrid creation inside the existing QSMxT container.
+    # ---------------------------------------------------------------------
+
+    mkdir -p "$hybrid_dir"
+
+    abs_qsm_rescaled="$(realpath "$rescaled_dir")"
+    abs_hybrid_dir="$(realpath "$hybrid_dir")"
+    abs_create_hybrid="$(realpath "$loc_create_hybrid")"
+
+    apptainer exec --cleanenv \
+        --bind "$hybrid_fgatir_tmp":/fgatir \
+        --bind "$abs_qsm_rescaled":/qsm \
+        --bind "$abs_hybrid_dir":/out \
+        --bind "$abs_create_hybrid":/opt/create-hybrid-dicoms.py \
+        "$loc_qsm_apptainer_image" \
+        python3 /opt/create-hybrid-dicoms.py \
+            /fgatir \
+            /qsm \
+            /out \
+            --qsm-opacity "$HYBRID_QSM_OPACITY"
+
+    echo "Hybrid DICOM generation complete:"
+    echo "$hybrid_dir"
+
+    # Remove only the temporary uncompressed FGATIR copies.
+    echo "Removing temporary uncompressed FGATIR DICOMs."
+    rm -rf "$hybrid_fgatir_tmp"
+
+else
+
+    echo "Hybrid DICOM generation disabled (GENERATE_HYBRID != 1)."
+
+fi

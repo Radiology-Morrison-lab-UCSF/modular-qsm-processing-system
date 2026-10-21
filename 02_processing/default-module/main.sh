@@ -157,7 +157,7 @@ RunQSMXTPipeline() {
 	      --bind "$dir_working":/working/ \
       "$loc_qsm_apptainer_image" \
       --dicoms "/working/$dir_dicoms_raw_relative" \
-      --out "/working/$dir_qsmxt_out_relative"
+      --out "/working/$dir_qsmxt_out_relative" \
       --tmp "/working/tmp"
   fi
 }

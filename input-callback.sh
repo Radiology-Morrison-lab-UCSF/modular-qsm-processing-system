@@ -87,6 +87,7 @@ echo "Running Stage 4: Sending Output to PACS"
 # results_dir="/data/morrison/wip/eric/QSM-Project/ISMRM-Testing/PDa485-working/$(date +%Y%m%d_%H%M%S)"
 results_dir="/data/morrison/wip/ghoncheh/1-QSM-Pipeline-Project/Test_QSM_2/$(date +%Y%m%d_%H%M%S)"
 mkdir -p "$results_dir"
+
 # Copy the processed QSM DICOMs
 if [ -d "$dir_processed_qsm_dicoms" ]; then
     # cp -r "$dir_processed_qsm_dicoms" "$results_dir/"
@@ -96,3 +97,9 @@ fi
 echo "Results saved to: $results_dir"
 
 echo "Done"
+
+# Save the complete per-run pipeline log with the permanent results
+if [ -n "${QSM_PIPELINE_LOG:-}" ] && [ -f "$QSM_PIPELINE_LOG" ]; then
+    cp "$QSM_PIPELINE_LOG" "$results_dir/pipeline.log"
+    echo "Saved pipeline log to: $results_dir/pipeline.log"
+fi

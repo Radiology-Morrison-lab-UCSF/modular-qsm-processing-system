@@ -20,6 +20,14 @@ dir_of_this_script=$(realpath $(dirname "$BASH_SOURCE[0]"))
 dir_created=$(realpath "$1")
 loc_log="$dir_created/log.txt"
 
+# Main per-run pipeline log
+pipeline_root=$(realpath "$dir_of_this_script/../..")
+export QSM_PIPELINE_LOG="$pipeline_root/pipeline.log"
+# Start each patient run with a fresh log
+: > "$QSM_PIPELINE_LOG"
+# Redirect all subsequent stdout and stderr to the pipeline log
+exec >> "$QSM_PIPELINE_LOG" 2>&1
+
 #dir_organised_dicoms=$(mktemp -d) # this can be changed but must NOT be inside of the folder that is monitored for new dicoms
 shared_tmp_root="/mnt/nfs/rad/data/morrison/wip/ghoncheh/1-QSM-Pipeline-Project/tmp"
 mkdir -p "$shared_tmp_root"
