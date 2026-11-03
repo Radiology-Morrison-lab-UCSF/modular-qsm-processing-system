@@ -29,7 +29,6 @@ loc_processed_qsm="$dir_processed_qsm"/final_qsm.nii.gz
 dir_processed_qsm_dicoms="$dir_processed_qsm"/dicoms
 rescaled_dir="${dir_processed_qsm_dicoms}-rescaled"
 
-
 # Set the data format (realimag or standard)
 if [ -z "$data_format" ]; then
     echo "Warning: No data format provided, defaulting to standard processing"
@@ -42,17 +41,16 @@ fi
 # Keep processed-qsm directory until pipeline finishes. Clean only sorted dicoms when done.
 trap 'echo "Cleaning up organized dicoms directory: $dir_sorted_dicoms" && [[ -d "$dir_sorted_dicoms" ]] && rm -rf "$dir_sorted_dicoms"' EXIT INT TERM
 
-
 # Run the 02_processing stage depending on the data format (realimag or standard)
 # <directory-of-unprocessed-qsm-dicoms> <dir-t1-dicoms> <dir-fgatir-dicoms> <full-path-to-save-the-final-qsm-nifti-to> [full-path-a-working-dir (optional)] [is-realimag-format (optional)]
 echo "Running Stage 2: QSM Processing"
 stage2_start_time=$(date +%s) 
 if [ "$data_format" = "realimag" ]; then
     echo "Using real/imaginary processing mode"
-    bash $(dirname "$BASH_SOURCE[0]")/02_processing/default-module/main.sh "$dir_raw_qsm" "$dir_raw_t1" "$dir_raw_fgatir" "$loc_processed_qsm" "/mnt/nfs/rad/data/morrison/wip/ghoncheh/1-QSM-Pipeline-Project/Test_QSM_2/intermediates" "true"
+    bash $(dirname "$BASH_SOURCE[0]")/02_processing/default-module/main.sh "$dir_raw_qsm" "$dir_raw_t1" "$dir_raw_fgatir" "$loc_processed_qsm" "" "true"
 else
     echo "Using standard processing mode"
-    bash $(dirname "$BASH_SOURCE[0]")/02_processing/default-module/main.sh "$dir_raw_qsm" "$dir_raw_t1" "$dir_raw_fgatir" "$loc_processed_qsm" "/mnt/nfs/rad/data/morrison/wip/ghoncheh/1-QSM-Pipeline-Project/Test_QSM_2/intermediates" "false"
+    bash $(dirname "$BASH_SOURCE[0]")/02_processing/default-module/main.sh "$dir_raw_qsm" "$dir_raw_t1" "$dir_raw_fgatir" "$loc_processed_qsm" "" "false"
 fi 
 
 stage2_end_time=$(date +%s)
@@ -70,22 +68,20 @@ fi
 # Run the 03_dicom-generation stage 
 echo "Running Stage 3: Dicom Generation"
 stage3_start_time=$(date +%s)
-
 bash $(dirname "$BASH_SOURCE[0]")/03_dicom-generation/default-module/main.sh --processed-qsm "$loc_processed_qsm" --fgatir-dicoms-dir "$dir_raw_fgatir" --out-dir "$dir_processed_qsm_dicoms"
-
 stage3_end_time=$(date +%s)
 stage3_duration=$((stage3_end_time - stage3_start_time))
 echo "Stage 3 completed in $stage3_duration seconds ($(date -d@$stage3_duration -u +%H:%M:%S))"
+
 # Run the 04_output stage
 echo "Running Stage 4: Sending Output to PACS"
-# bash $(dirname "$BASH_SOURCE[0]")/04_output/main.sh \
-#   "$rescaled_dir" \
-#   "$dir_raw_qsm" \
-#   "$dir_raw_fgatir"
+bash $(dirname "$BASH_SOURCE[0]")/04_output/main.sh \
+  "$rescaled_dir" \
+  "$dir_raw_qsm" \
+  "$dir_raw_fgatir"
 
-# # Save results to permanent location before cleanup
-# results_dir="/data/morrison/wip/eric/QSM-Project/ISMRM-Testing/PDa485-working/$(date +%Y%m%d_%H%M%S)"
-results_dir="/data/morrison/wip/ghoncheh/1-QSM-Pipeline-Project/Test_QSM_2/$(date +%Y%m%d_%H%M%S)"
+# Save results to permanent location before cleanup
+results_dir="/path/to/save"
 mkdir -p "$results_dir"
 
 # Copy the processed QSM DICOMs
