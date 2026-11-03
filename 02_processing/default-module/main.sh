@@ -132,6 +132,7 @@ RunQSMXTPipeline() {
         --env TEMP=/working/tmp \
         --env TMP=/working/tmp \
 	      --bind "$dir_fake_home":/home/ \
+        --bind "$dir_this_module/ge-qsm-conversion/imaginary-real-to-phase-mag.py":/opt/imaginary-real-to-phase-mag.py:ro \
 	      --cwd /opt/ \
 	      --bind "$dir_working":/working/ \
       "$loc_qsm_apptainer_image" \
