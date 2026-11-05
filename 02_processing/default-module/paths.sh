@@ -12,19 +12,15 @@ QSM_BACKEND="${QSM_BACKEND:-qsmxt}"
 
 loc_qsm_apptainer_image_sti="$dir_this_module/qsm-processing-sti.sif"
 loc_qsm_apptainer_image_qsmxt="$dir_this_module/qsm-processing-qsmxt.sif"
-loc_qsm_apptainer_image_qsmxt_alt="$dir_this_module/qsm-processing.sif"
 loc_dcm2niix="$dir_this_module/dcm2niix"
 
 case "$QSM_BACKEND" in
     qsmxt)
         if [ -f "$loc_qsm_apptainer_image_qsmxt" ]; then
             loc_qsm_apptainer_image="$loc_qsm_apptainer_image_qsmxt"
-        elif [ -f "$loc_qsm_apptainer_image_qsmxt_alt" ]; then
-            loc_qsm_apptainer_image="$loc_qsm_apptainer_image_qsmxt_alt"
         else
-            echo "ERROR: qsmxt container not found. Checked:"
+            echo "ERROR: QSMxT container not found:"
             echo "  $loc_qsm_apptainer_image_qsmxt"
-            echo "  $loc_qsm_apptainer_image_qsmxt_alt"
             return 1
         fi
         fn_qsmxt_qsm_processed="sub-mysubj_MEGRE_Chimap.nii"
