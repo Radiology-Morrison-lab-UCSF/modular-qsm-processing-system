@@ -4,6 +4,12 @@
 nohup.out
 **/nohup.out
 
+# Pipeline runtime logs and state
+pipeline.log
+**/log.txt
+**/listener-state/
+**/Logfile
+
 # OS files
 .DS_Store
 Thumbs.db
