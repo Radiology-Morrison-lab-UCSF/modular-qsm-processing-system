@@ -27,7 +27,7 @@ export QSM_PIPELINE_LOG="$pipeline_root/pipeline.log"
 : > "$QSM_PIPELINE_LOG"
 # Redirect all subsequent stdout and stderr to the pipeline log
 exec >> "$QSM_PIPELINE_LOG" 2>&1
-
+echo "Input data directory: $dir_created"
 #dir_organised_dicoms=$(mktemp -d) # this can be changed but must NOT be inside of the folder that is monitored for new dicoms
 shared_tmp_root="/mnt/nfs/rad/data/morrison/wip/ghoncheh/1-QSM-Pipeline-Project/tmp"
 mkdir -p "$shared_tmp_root"
@@ -72,7 +72,13 @@ LogError(){
 CheckDirFound() {
     # Check if the parameter is blank or not a directory
     if [ -z "${1:-}" ] || [ ! -d "$1" ]; then
-        LogError "Error: directory for $2 could not be found. Provided: $1"
+
+        if [[ "$2" == "QSM" ]]; then
+            LogError "Error: No QSM scans found. Processing cannot continue."
+        else
+            LogError "Error: directory for $2 could not be found. Provided: $1"
+        fi
+
         exit 1
     fi
 }
@@ -188,7 +194,30 @@ FindAndRenameSequenceDir() {
         mv "$dir_best_guess" "$dir_destination"
     fi
 }
+FindAndRenameOptionalSequenceDir() {
+    # Searches for an optional sequence.
+    # Returns 0 if found and 1 if not found, without stopping the pipeline.
+    local dir_destination="$1"
+    local description="$2"
+    local search_pattern="$3"
 
+    if [ -d "$dir_destination" ]; then
+        Log "Found $description directory with exact match: $dir_destination"
+        return 0
+    fi
+
+    local dir_best_guess
+    dir_best_guess=$(find "$dir_organised_dicoms" -type d -iname "$search_pattern" 2>/dev/null | sort | tail -n 1)
+
+    if [ -n "$dir_best_guess" ] && [ -d "$dir_best_guess" ]; then
+        Log "Best Guess at $description directory: $dir_best_guess"
+        mv "$dir_best_guess" "$dir_destination"
+        return 0
+    fi
+
+    Log "$description scan not found."
+    return 1
+}
 FindAndRenameT1Dir() {
     # Prefer an exact t1/ directory if one already exists.
     if [ -d "$dir_t1" ]; then
@@ -215,7 +244,8 @@ FindAndRenameT1Dir() {
         return
     fi
 
-    LogError "Error: neither a T1 nor ADNI anatomical directory could be found."
+    Log "Neither a T1 nor ADNI anatomical directory could be found."
+    return 1
 }
 
 FindAndMergeSequenceDirs() {
@@ -266,8 +296,47 @@ else
     Log "Non-Siemens vendor detected; using single QSM directory rename path"
     FindAndRenameSequenceDir "$dir_qsm" "QSM" "$qsm_name_should_match"
 fi
-FindAndRenameSequenceDir "$dir_fgatir" "FGATIR" "$fgatir_name_should_match"
-FindAndRenameT1Dir
+
+if FindAndRenameOptionalSequenceDir "$dir_fgatir" "FGATIR" "$fgatir_name_should_match"; then
+    fgatir_found=true
+else
+    fgatir_found=false
+fi
+
+if FindAndRenameT1Dir; then
+    t1_found=true
+else
+    t1_found=false
+fi
+
+if [[ "$t1_found" == "true" && "$fgatir_found" == "true" ]]; then
+    # Normal full pipeline
+    processing_mode="full"
+    Log "T1 and FGATIR scans found. Continuing with full QSM processing."
+
+elif [[ "$t1_found" == "true" && "$fgatir_found" == "false" ]]; then
+    # No FGATIR: use T1 for both anatomical roles.
+    processing_mode="full"
+    Log "FGATIR scan not found."
+    Log "Using T1 as the anatomical reference in place of FGATIR."
+
+    cp -a "$dir_t1" "$dir_fgatir"
+
+elif [[ "$t1_found" == "false" && "$fgatir_found" == "true" ]]; then
+    # No T1: use FGATIR for both anatomical roles.
+    processing_mode="full"
+    Log "T1 scan not found."
+    Log "Using FGATIR as the anatomical image in place of T1."
+
+    cp -a "$dir_fgatir" "$dir_t1"
+
+else
+    # QSM exists, but neither anatomical scan exists.
+    processing_mode="qsm-only"
+    Log "T1 scan not found."
+    Log "FGATIR scan not found."
+    Log "No anatomical scan is available. Continuing with QSM-only processing."
+fi
 
 # Check if real/imaginary data format
 Log "Detecting data format..."
@@ -282,4 +351,7 @@ bash "$dir_of_this_script/../../01_input/default-module/kill-directory-monitorin
 # Run the input-callback script with the data format
 Log "Calling input-callback..."
 cd /tmp
-bash "$dir_of_this_script/../../input-callback.sh" "$dir_organised_dicoms" "$data_format"
+bash "$dir_of_this_script/../../input-callback.sh" \
+    "$dir_organised_dicoms" \
+    "$data_format" \
+    "$processing_mode"

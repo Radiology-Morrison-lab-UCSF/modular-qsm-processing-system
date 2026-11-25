@@ -18,35 +18,65 @@ export OPENBLAS_NUM_THREADS=4
 export MKL_NUM_THREADS=4
 
 ParseInputs() {
-  if [[ $# -lt 4 || $# -gt 6 ]]; then
-    echo "Usage: $0 <dir-unprocessed-qsm-dicoms> <dir-t1-dicoms> <dir-fgatir-dicoms> <loc-final-result> [dir-working] [is-realimag-format]"
-    exit 1
-  fi
-  dir_input_unprocessed_qsm_dicoms="$1"
-  dir_input_t1_dicoms="$2"
-  dir_input_fgatir_dicoms="$3"
-  loc_final_qsm="$4"
-  dir_working="$5"
-  is_realimag_format="$6"
+  qsm_only=false
 
-  dir_this_module=$(realpath $(dirname "$BASH_SOURCE[0]"))/
+  # QSM-only usage:
+  # main.sh --qsm-only <dir-qsm-dicoms> <loc-output-qsm> [is-realimag-format]
+  if [[ "${1:-}" == "--qsm-only" ]]; then
+    qsm_only=true
+    shift
 
-  # Check provided dirs exist
+    if [[ $# -lt 2 || $# -gt 3 ]]; then
+      echo "Usage: $0 --qsm-only <dir-qsm-dicoms> <loc-output-qsm> [is-realimag-format]"
+      exit 1
+    fi
 
-  for dir in "$dir_input_unprocessed_qsm_dicoms" "$dir_input_t1_dicoms" "$dir_input_fgatir_dicoms"; do
-    echo "Checking directory: $dir"
-    if [[ ! -d "$dir" ]]; then
+    dir_input_unprocessed_qsm_dicoms="$1"
+    loc_final_qsm="$2"
+    is_realimag_format="${3:-true}"
+
+    dir_input_t1_dicoms=""
+    dir_input_fgatir_dicoms=""
+    dir_working=""
+
+    if [[ ! -d "$dir_input_unprocessed_qsm_dicoms" ]]; then
+      echo "Error: '$dir_input_unprocessed_qsm_dicoms' does not exist or is not a directory."
+      exit 1
+    fi
+
+  else
+    # Existing full pipeline interface
+    if [[ $# -lt 4 || $# -gt 6 ]]; then
+      echo "Usage: $0 <dir-unprocessed-qsm-dicoms> <dir-t1-dicoms> <dir-fgatir-dicoms> <loc-final-result> [dir-working] [is-realimag-format]"
+      echo "   or: $0 --qsm-only <dir-qsm-dicoms> <loc-output-qsm> [is-realimag-format]"
+      exit 1
+    fi
+
+    dir_input_unprocessed_qsm_dicoms="$1"
+    dir_input_t1_dicoms="$2"
+    dir_input_fgatir_dicoms="$3"
+    loc_final_qsm="$4"
+    dir_working="$5"
+    is_realimag_format="$6"
+
+    for dir in "$dir_input_unprocessed_qsm_dicoms" "$dir_input_t1_dicoms" "$dir_input_fgatir_dicoms"; do
+      echo "Checking directory: $dir"
+      if [[ ! -d "$dir" ]]; then
         echo "Error: '$dir' does not exist or is not a directory."
         exit 1
-    fi
-  done
+      fi
+    done
+  fi
+
+  dir_this_module=$(realpath "$(dirname "$BASH_SOURCE[0]")")/
 }
 
 CreateWorkingDir() {
   # Set up paths
   if [[ -z "$dir_working" ]]; then
-    mkdir -p /scratch
-    dir_working=$(mktemp -d -p /scratch qsmxt.XXXXXX)
+    local scratch_root="${QSM_WORK_ROOT:-/scratch}"
+    mkdir -p "$scratch_root"
+    dir_working=$(mktemp -d "$scratch_root/qsmxt.XXXXXX")
     dir_working_auto_created=true
     echo "No working directory provided. Created temporary directory: $dir_working"
   else
@@ -132,7 +162,6 @@ RunQSMXTPipeline() {
         --env TEMP=/working/tmp \
         --env TMP=/working/tmp \
 	      --bind "$dir_fake_home":/home/ \
-        --bind "$dir_this_module/ge-qsm-conversion/imaginary-real-to-phase-mag.py":/opt/imaginary-real-to-phase-mag.py:ro \
 	      --cwd /opt/ \
 	      --bind "$dir_working":/working/ \
       "$loc_qsm_apptainer_image" \
@@ -161,6 +190,57 @@ RunQSMXTPipeline() {
       --out "/working/$dir_qsmxt_out_relative" \
       --tmp "/working/tmp"
   fi
+}
+
+RunQSMOnlyPipeline() {
+  echo "Running QSMxT QSM-only reconstruction"
+
+  mkdir -p "$dir_dicoms_raw"
+  mkdir -p "$dir_dicoms_qsm"
+  mkdir -p "$dir_qsmxt_out"
+
+  echo "Copying QSM DICOMs into working directory..."
+  cp -rn "$dir_input_unprocessed_qsm_dicoms" "${dir_dicoms_qsm%/}"
+
+  dir_dicoms_raw_relative="${dir_dicoms_raw#$dir_working/}"
+  dir_qsmxt_out_relative="${dir_qsmxt_out#$dir_working/}"
+
+  rm -rf "$dir_fake_home"
+  mkdir -p "$dir_fake_home/$USER"
+
+  [ -f "$loc_qsm_apptainer_image" ] || {
+    echo "ERROR: QSMxT container not found: $loc_qsm_apptainer_image"
+    exit 1
+  }
+
+  qsm_only_args=(--qsm_only)
+
+  if [[ "$is_realimag_format" == "true" || \
+        "$is_realimag_format" == "1" || \
+        "$is_realimag_format" == "yes" ]]; then
+    echo "QSM-only input format: GE real/imaginary"
+    qsm_only_args+=(--realimag_ge)
+  fi
+
+  apptainer run \
+    "${apptainer_cleanenv_args[@]}" \
+    --no-home \
+    --nv \
+    --env ITK_GLOBAL_DEFAULT_NUMBER_OF_THREADS=4 \
+    --env OMP_NUM_THREADS=4 \
+    --env TMPDIR=/working/tmp \
+    --env TEMP=/working/tmp \
+    --env TMP=/working/tmp \
+    --bind "$dir_fake_home":/home/ \
+    --cwd /opt/ \
+    --bind "$dir_working":/working/ \
+    "$loc_qsm_apptainer_image" \
+    --dicoms "/working/$dir_dicoms_raw_relative" \
+    --out "/working/$dir_qsmxt_out_relative" \
+    --tmp "/working/tmp" \
+    "${qsm_only_args[@]}"
+
+  echo "QSM-only reconstruction completed."
 }
 RunSTIContainerPreprocessing() {
   echo "Running STI preprocessing (backend: sti)"
@@ -324,20 +404,51 @@ SetPaths "$dir_working"
 ClearStage2WorkingState
 
 # Disable --cleanenv only for STI (needed if you ever run MATLAB inside the container).
-if [[ "$QSM_BACKEND" == "sti" ]]; then
-  apptainer_cleanenv_args=()
-else
-  apptainer_cleanenv_args=(--cleanenv)
+if [[ "$qsm_only" == "true" ]]; then
+
+  if [[ "$QSM_BACKEND" != "qsmxt" ]]; then
+    echo "Error: --qsm-only currently supports only the QSMxT backend."
+    exit 1
+  fi
+
+  RunQSMOnlyPipeline
+
+  # QSM-only mode stops after native-space QSM reconstruction.
+  # No T1 processing or FGATIR registration.
+  loc_native_qsm="$dir_qsmxt_out/$fn_qsmxt_qsm_processed"
+
+  if [[ ! -f "$loc_native_qsm" ]]; then
+    echo "Error: expected native QSM output not found:"
+    echo "  $loc_native_qsm"
+    echo "Contents of QSMxT output:"
+    ls -la "$dir_qsmxt_out" || true
+    exit 1
+  fi
+
+  mkdir -p "$(dirname "$loc_final_qsm")"
+
+  if [[ "$loc_native_qsm" == *.nii.gz && "$loc_final_qsm" == *.nii ]]; then
+    gunzip -c "$loc_native_qsm" > "$loc_final_qsm"
+  elif [[ "$loc_native_qsm" == *.nii && "$loc_final_qsm" == *.nii.gz ]]; then
+    gzip -c "$loc_native_qsm" > "$loc_final_qsm"
+  else
+    cp "$loc_native_qsm" "$loc_final_qsm"
+  fi
+
+  echo "QSM-only reconstruction complete."
+  echo "Native-space QSM saved to: $loc_final_qsm"
+  exit 0
 fi
 
+# Existing full pipeline
 if [[ "$QSM_BACKEND" == "qsmxt" ]]; then
   RunQSMXTPipeline
 elif [[ "$QSM_BACKEND" == "sti" ]]; then
-  RunSTIContainerPreprocessing     # STI container preprocessing only
+  RunSTIContainerPreprocessing
   RunSTIReconstructionOnHost
 fi
 
-# CRTIICAL STEP 
+# CRITICAL STEP
 AlignWithFGATIRAndClampValues
 
 # Save unwrapped phase output from STI stage (entire folder with all echoes) to final output directory for inspection

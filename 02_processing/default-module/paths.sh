@@ -11,7 +11,7 @@ SetPaths() {
 QSM_BACKEND="${QSM_BACKEND:-qsmxt}"
 
 loc_qsm_apptainer_image_sti="$dir_this_module/qsm-processing-sti.sif"
-loc_qsm_apptainer_image_qsmxt="$dir_this_module/qsm-processing-qsmxt.sif"
+loc_qsm_apptainer_image_qsmxt="$dir_this_module/qsm-processing-qsmxt-3.1.0.sif"
 loc_dcm2niix="$dir_this_module/dcm2niix"
 
 case "$QSM_BACKEND" in
