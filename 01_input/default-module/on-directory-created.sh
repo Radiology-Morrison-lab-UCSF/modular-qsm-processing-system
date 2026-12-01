@@ -168,6 +168,16 @@ CheckDataFormat() {
 }
 
 OrganiseDicoms() {
+    if [[ "$scanner_vendor" == "ge medical systems" || "$scanner_vendor" == "ge healthcare" ]]; then
+        Log "GE scanner: selecting latest matching series and copying only selected folders"
+        local ge_image="$pipeline_root/02_processing/default-module/qsm-processing-qsmxt-3.1.0.sif"
+        local ge_helper="$dir_of_this_script/helpers/ge_select_and_copy.py"
+        [ -f "$ge_image" ] || LogError "GE container missing: $ge_image"
+        [ -f "$ge_helper" ] || LogError "GE helper missing: $ge_helper"
+        apptainer exec --cleanenv --bind "$dir_created:$dir_created:ro" --bind "$dir_of_this_script/helpers:/helpers:ro" --bind "$dir_organised_dicoms:$dir_organised_dicoms:rw" "$ge_image" python /helpers/ge_select_and_copy.py "$dir_created" --copy "$dir_organised_dicoms" || LogError "GE selection/copy failed; stopping processing"
+        Log "GE selection manifest: $dir_organised_dicoms/ge_selection_manifest.json"
+        return 0
+    fi
     cp -r "$dir_created" "$dir_organised_dicoms"
     ls "$dir_organised_dicoms"
     "$dir_of_this_script/dcm2niix" -r y -f "renamed/%s_%d/%4r_%o.dcm" "$dir_organised_dicoms"
@@ -282,11 +292,11 @@ FindAndMergeSequenceDirs() {
 # Check the input arguments
 CheckInputArguments "$@"
 
+# Detect manufacturer before choosing the organization path
+GetScannerVendor "$dir_created"
+
 # Organise the dicoms
 OrganiseDicoms
-
-# Read scanner vendor from DICOM header before deciding whether to merge QSM directories
-GetScannerVendor "$dir_created"
 
 # Find and rename the sequence directories
 if [ "$merge_qsm_dirs" = "true" ]; then
@@ -340,7 +350,7 @@ fi
 
 # Check if real/imaginary data format
 Log "Detecting data format..."
-CheckDataFormat "$dir_organised_dicoms"
+CheckDataFormat "$dir_qsm"
 Log "Data format detected: $data_format"
 
 # # kill the directory monitoring process
