@@ -175,7 +175,13 @@ INNERPY
 
 first_dicom="$(choose_reference_dicom "$dir_raw_fgatir")"
 
-reference_dicom="$(mktemp --suffix=.dcm)"
+if [[ -z "${QSM_RUN_DIR:-}" || ! -d "$QSM_RUN_DIR" ]]; then
+    echo "ERROR: Stage 3 requires an existing QSM_RUN_DIR supplied by the pipeline." >&2
+    exit 1
+fi
+stage3_tmp_root="$QSM_RUN_DIR/stage3/tmp"
+mkdir -p "$stage3_tmp_root"
+reference_dicom="$(mktemp "$stage3_tmp_root/reference.XXXXXX.dcm")"
 trap 'rm -f "$reference_dicom"' EXIT
 cp "$first_dicom" "$reference_dicom"
 
@@ -439,7 +445,7 @@ if [[ "${GENERATE_HYBRID:-0}" == "1" ]]; then
         exit 1
     fi
 
-    hybrid_fgatir_tmp="$(mktemp -d /tmp/qsm-hybrid-fgatir.XXXXXX)"
+    hybrid_fgatir_tmp="$(mktemp -d "$stage3_tmp_root/qsm-hybrid-fgatir.XXXXXX")"
 
     echo "Temporarily decompressing FGATIR DICOMs into:"
     echo "$hybrid_fgatir_tmp"

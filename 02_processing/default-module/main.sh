@@ -72,6 +72,11 @@ ParseInputs() {
 }
 
 CreateWorkingDir() {
+  # Use the consolidated run directory when no explicit working path was supplied.
+  if [[ -z "${dir_working:-}" && -n "${QSM_RUN_DIR:-}" ]]; then
+    dir_working="$QSM_RUN_DIR/stage2"
+    echo "Using consolidated Stage 2 working directory: $dir_working"
+  fi
   # Set up paths
   if [[ -z "$dir_working" ]]; then
     local scratch_root="${QSM_WORK_ROOT:-/scratch}"
@@ -359,17 +364,7 @@ AlignWithFGATIRAndClampValues() {
 # Parse inputs and create working directory
 ParseInputs "$@"
 
-# Ensure input directories are on a shared filesystem accessible to compute nodes
-CheckInputPathsShared() {
-  for d in "$dir_input_unprocessed_qsm_dicoms" "$dir_input_t1_dicoms" "$dir_input_fgatir_dicoms"; do
-    if [[ "$d" == /tmp/* ]]; then
-      echo "ERROR: Input directory '$d' is under /tmp, which may not be shared with SLURM compute nodes."
-      echo "Use a shared path (e.g., under /mnt/nfs/...) and rerun."
-      exit 1
-    fi
-  done
-}
-CheckInputPathsShared
+# Processing runs locally; input paths need not be shared with compute nodes.
 
 ###############################################################
 # SLURM wrapper disabled

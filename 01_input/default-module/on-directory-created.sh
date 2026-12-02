@@ -22,6 +22,9 @@ loc_log="$dir_created/log.txt"
 
 # Main per-run pipeline log
 pipeline_root=$(realpath "$dir_of_this_script/../..")
+command -v flock >/dev/null 2>&1 || { echo "ERROR: flock is required for single-run protection" >&2; exit 1; }
+exec 9>"/var/tmp/qsm-pipeline-${USER}.lock"
+flock -n 9 || { echo "ERROR: another pipeline run for this user is active on this host; log unchanged" >&2; exit 1; }
 export QSM_PIPELINE_LOG="$pipeline_root/pipeline.log"
 # Start each patient run with a fresh log
 : > "$QSM_PIPELINE_LOG"
@@ -29,9 +32,17 @@ export QSM_PIPELINE_LOG="$pipeline_root/pipeline.log"
 exec >> "$QSM_PIPELINE_LOG" 2>&1
 echo "Input data directory: $dir_created"
 #dir_organised_dicoms=$(mktemp -d) # this can be changed but must NOT be inside of the folder that is monitored for new dicoms
-shared_tmp_root="/mnt/nfs/rad/data/morrison/wip/ghoncheh/1-QSM-Pipeline-Project/tmp"
-mkdir -p "$shared_tmp_root"
-dir_organised_dicoms=$(mktemp -d "$shared_tmp_root/organized.XXXXXX") # MUST be on shared filesystem
+run_storage_root="${QSM_WORK_ROOT:-/mnt/nfs/rad/data/morrison/wip/ghoncheh/1-QSM-Pipeline-Project/tmp}"
+mkdir -p "$run_storage_root"
+export QSM_RUN_DIR
+QSM_RUN_DIR=$(mktemp -d "$run_storage_root/qsm-run.XXXXXX")
+QSM_RUN_DIR=$(realpath -e "$QSM_RUN_DIR")
+printf "%s\n" "$QSM_RUN_DIR" > "$QSM_RUN_DIR/.qsm-pipeline-run"
+dir_organised_dicoms="$QSM_RUN_DIR/organized"
+mkdir -p "$dir_organised_dicoms"
+echo "Run host: $(hostname)"
+echo "Run working root: $QSM_RUN_DIR"
+echo "Organized DICOM directory: $dir_organised_dicoms"
 
 dir_fgatir="$dir_organised_dicoms/fgatir/" # Do not change
 dir_qsm="$dir_organised_dicoms/qsm/" # Do not change
@@ -134,7 +145,13 @@ GetScannerVendor() {
 CheckDataFormat() {
     # Check if dcm2niix produces real/imaginary files to determine data format
     local dir_to_check="$1"
-    local temp_dir=$(mktemp -d)
+    if [[ -z "${QSM_RUN_DIR:-}" || ! -d "$QSM_RUN_DIR" ]]; then
+        LogError "Format check requires an existing QSM_RUN_DIR"
+    fi
+    local format_tmp_root="$QSM_RUN_DIR/format-check"
+    mkdir -p "$format_tmp_root"
+    local temp_dir
+    temp_dir=$(mktemp -d "$format_tmp_root/check.XXXXXX")
 
     Log "Checking for real/imaginary format using dcm2niix on: $dir_to_check"
 
