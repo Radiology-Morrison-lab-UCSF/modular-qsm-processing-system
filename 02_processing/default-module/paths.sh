@@ -10,8 +10,9 @@ SetPaths() {
 # This fallback is only for direct/manual use.
 QSM_BACKEND="${QSM_BACKEND:-qsmxt}"
 
-loc_qsm_apptainer_image_sti="$dir_this_module/qsm-processing-sti.sif"
-loc_qsm_apptainer_image_qsmxt="$dir_this_module/qsm-processing-qsmxt-3.1.0.sif"
+source "$dir_this_module/../../qsm-container-config.sh"
+loc_qsm_apptainer_image_sti="$STI_CONTAINER"
+loc_qsm_apptainer_image_qsmxt="$QSMXT_CONTAINER"
 loc_dcm2niix="$dir_this_module/dcm2niix"
 
 case "$QSM_BACKEND" in
