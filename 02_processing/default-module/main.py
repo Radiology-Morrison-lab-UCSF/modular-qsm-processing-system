@@ -11,6 +11,7 @@ class QSMPostProcessor():
         self.loc_qsm = os.path.join(dir_input_qsmxt,  filename_qsm)
         self.loc_t1_qsmSpace = os.path.join(dir_input_qsmxt,  "t1.nii")
         self.loc_qsm_brainmask = os.path.join(dir_input_qsmxt,  "qsm-brainmask.nii.gz")
+        self.loc_registration_mask = os.path.join(dir_input_qsmxt, "t1-derived-qsm-mask.nii.gz")
         self.loc_t1ToQSM_mat = os.path.join(dir_input_qsmxt, "t1-to-qsm.mat") 
         self.loc_t1_resampled_qsmSpace = os.path.join(dir_output, "t1-resampled-to-qsm.nii")
         self.dir_fgatir_dicoms = os.path.join(dir_input_dicoms, "fgatir")
@@ -177,7 +178,7 @@ class QSMPostProcessor():
 
             fixed = ants.image_read(self.loc_fgatir)
             moving = ants.image_read(self.loc_t1_qsmSpace)
-            moving_mask = ants.image_read(self.loc_qsm_brainmask)
+            moving_mask = ants.image_read(self.loc_registration_mask)
 
             # ----------------------------------------------------------
             # Compatibility fix for QSMxT
@@ -199,7 +200,7 @@ class QSMPostProcessor():
                 print("Contents of output directory:", os.listdir(self.dir_output))
                 
                 transform = ants.read_transform(self.loc_t1ToQSM_mat)
-                transform = transform.invert()
+                # Apply directly, matching the container T1 brainmask resampling.
 
                 moving = ants.apply_ants_transform_to_image(
                     transform,

@@ -36,6 +36,13 @@ ParseArgs() {
 SetPaths
 ParseArgs "$@"
 
+# Resolve nested DICOM inputs before reference selection and export.
+if [[ -d "$dir_raw_fgatir/dicoms" ]]; then
+    dir_raw_fgatir=$(realpath "$dir_raw_fgatir/dicoms")
+    echo "Using nested FGATIR DICOM directory: $dir_raw_fgatir"
+fi
+[[ -d "$dir_raw_fgatir" ]] || { echo "ERROR: FGATIR DICOM directory does not exist: $dir_raw_fgatir" >&2; exit 1; }
+
 mkdir -p "$dir_dicoms_out"
 
 if [[ -z "${DCMDICTPATH:-}" ]]; then
@@ -68,33 +75,23 @@ choose_reference_dicom() {
   local first_dicom=""
 
   if command -v dcmdump >/dev/null 2>&1; then
-    fallback_dicom=$(python3 - "$dicom_dir" <<'INNERPY'
-import os
-import re
-import subprocess
+    fallback_dicom=$(apptainer exec --cleanenv --bind "$dicom_dir:/reference:ro" "$loc_qsm_apptainer_image" python3 - "$dicom_dir" <<'INNERPY'
 import sys
-
-dicom_dir = sys.argv[1]
-paths = [os.path.join(dicom_dir, f) for f in sorted(os.listdir(dicom_dir)) if os.path.isfile(os.path.join(dicom_dir, f))]
-if not paths:
-    sys.exit(1)
-
-def tag_value(path, tag):
+from pathlib import Path
+import pydicom
+records = []
+for path in sorted(Path("/reference").iterdir()):
+    if not path.is_file():
+        continue
     try:
-        out = subprocess.check_output(["dcmdump", "+P", tag, path], stderr=subprocess.DEVNULL, text=True)
+        ds = pydicom.dcmread(str(path), stop_before_pixels=True)
+        if all(k in ds for k in ("SOPClassUID", "Rows", "Columns", "InstanceNumber")):
+            records.append((int(ds.InstanceNumber), path.name))
     except Exception:
-        return None
-    m = re.search(r'\[(.*?)\]', out, re.S)
-    return m.group(1).strip() if m else None
-
-def inst_num(path):
-    inst = tag_value(path, "0020,0013")
-    try:
-        return int(inst)
-    except Exception:
-        return 10**9
-
-print(min(paths, key=lambda p: (inst_num(p), p)))
+        continue
+if not records:
+    raise SystemExit("ERROR: no readable DICOM images with top-level InstanceNumber found")
+print(Path(sys.argv[1]) / min(records)[1])
 INNERPY
 )
   fi
@@ -175,7 +172,13 @@ INNERPY
 
 first_dicom="$(choose_reference_dicom "$dir_raw_fgatir")"
 
-reference_dicom="$(mktemp --suffix=.dcm)"
+if [[ -z "${QSM_RUN_DIR:-}" || ! -d "$QSM_RUN_DIR" ]]; then
+    echo "ERROR: Stage 3 requires an existing QSM_RUN_DIR supplied by the pipeline." >&2
+    exit 1
+fi
+stage3_tmp_root="$QSM_RUN_DIR/stage3/tmp"
+mkdir -p "$stage3_tmp_root"
+reference_dicom="$(mktemp "$stage3_tmp_root/reference.XXXXXX.dcm")"
 trap 'rm -f "$reference_dicom"' EXIT
 cp "$first_dicom" "$reference_dicom"
 
@@ -439,7 +442,7 @@ if [[ "${GENERATE_HYBRID:-0}" == "1" ]]; then
         exit 1
     fi
 
-    hybrid_fgatir_tmp="$(mktemp -d /tmp/qsm-hybrid-fgatir.XXXXXX)"
+    hybrid_fgatir_tmp="$(mktemp -d "$stage3_tmp_root/qsm-hybrid-fgatir.XXXXXX")"
 
     echo "Temporarily decompressing FGATIR DICOMs into:"
     echo "$hybrid_fgatir_tmp"

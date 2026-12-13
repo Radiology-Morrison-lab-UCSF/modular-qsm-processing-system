@@ -25,7 +25,11 @@ echo "Processing mode: $processing_mode"
 # Create a persistent directory under sorted dicoms to store Stage 2 processed QSM
 # This avoids ephemeral /tmp cleanup race conditions.
 dir_processed_qsm="$dir_sorted_dicoms"/processed-qsm
-rm -rf "$dir_processed_qsm"
+case "${QSM_RESUME:-0}" in
+    0) rm -rf "$dir_processed_qsm" ;;
+    1) echo "Resume requested: preserving existing processed QSM outputs" ;;
+    *) echo "ERROR: QSM_RESUME must be 0 or 1" >&2; exit 1 ;;
+esac
 mkdir -p "$dir_processed_qsm"
 loc_processed_qsm="$dir_processed_qsm"/final_qsm.nii.gz
 dir_processed_qsm_dicoms="$dir_processed_qsm"/dicoms
@@ -42,7 +46,57 @@ fi
 
 # Clean up temp files when we exit or are interrupted
 # Keep processed-qsm directory until pipeline finishes. Clean only sorted dicoms when done.
-trap 'echo "Cleaning up organized dicoms directory: $dir_sorted_dicoms" && [[ -d "$dir_sorted_dicoms" ]] && rm -rf "$dir_sorted_dicoms"' EXIT INT TERM
+results_save_complete=false
+
+ReportRetainedWorkingData() {
+    local status=$?
+    trap - EXIT
+    set +e
+    if [[ "$status" == 0 && "${results_save_complete:-false}" != true ]]; then
+        status=1
+        echo "ERROR: callback ended before verified result saving completed"
+    fi
+    echo "Callback exit status: $status"
+    if [[ "$status" != 0 || "${results_save_complete:-false}" != true ]]; then
+        echo "Working data retained at: ${QSM_RUN_DIR:-$dir_sorted_dicoms}"
+        return "$status"
+    fi
+    # TEMPORARY: retain successful runs for registration debugging.
+    echo "Debug mode: successful-run cleanup disabled"
+    echo "Working data retained at: ${QSM_RUN_DIR:-$dir_sorted_dicoms}"
+    if [[ -n "${QSM_PIPELINE_LOG:-}" && -f "$QSM_PIPELINE_LOG" ]]; then
+        cp "$QSM_PIPELINE_LOG" "$results_dir/pipeline.log" || return 1
+        cmp -s "$QSM_PIPELINE_LOG" "$results_dir/pipeline.log" || return 1
+    fi
+    return 0
+
+    local root saved helper
+    root=$(realpath -e "${QSM_RUN_DIR:-}" 2>/dev/null)
+    saved=$(realpath -e "${results_dir:-}" 2>/dev/null)
+    helper="$(dirname "${BASH_SOURCE[0]}")/01_input/default-module/helpers/validate_run_cleanup.py"
+    if [[ -z "$root" || -z "$saved" || "$dir_sorted_dicoms" != "$root/organized" || "$saved" == "$root" || "$saved" == "$root/"* || ! -f "$helper" || ! -f "${QSM_PIPELINE_LOG:-}" ]]; then
+        echo "ERROR: cleanup prerequisites not met; working data retained"
+        return 1
+    fi
+    echo "Results verified; requesting guarded cleanup of: $root"
+    if ! cp "$QSM_PIPELINE_LOG" "$saved/pipeline.log" || ! cmp -s "$QSM_PIPELINE_LOG" "$saved/pipeline.log"; then
+        echo "ERROR: pre-cleanup log saving failed; working data retained"
+        return 1
+    fi
+    if ! python "$helper" "$QSM_RUN_DIR" --delete; then
+        echo "ERROR: cleanup failed or was refused; inspect retained working data"
+        cp "$QSM_PIPELINE_LOG" "$saved/pipeline.log"
+        return 1
+    fi
+    echo "Successful run cleanup completed"
+    cp "$QSM_PIPELINE_LOG" "$saved/pipeline.log" || return 1
+    cmp -s "$QSM_PIPELINE_LOG" "$saved/pipeline.log" || return 1
+    return 0
+}
+trap 'ReportRetainedWorkingData; exit $?' EXIT
+trap "exit 129" HUP
+trap "exit 130" INT
+trap "exit 143" TERM
 
 
 # Run the 02_processing stage depending on the data format (realimag or standard)
@@ -139,12 +193,19 @@ echo "Running Stage 4: Sending Output to PACS"
 
 # # Save results to permanent location before cleanup
 # results_dir="/data/morrison/wip/eric/QSM-Project/ISMRM-Testing/PDa485-working/$(date +%Y%m%d_%H%M%S)"
-results_dir="/data/morrison/wip/ghoncheh/1-QSM-Pipeline-Project/Test_QSM_2/$(date +%Y%m%d_%H%M%S)"
-mkdir -p "$results_dir"
+results_root="/data/morrison/wip/ghoncheh/1-QSM-Pipeline-Project/QSM-Pipeline-Results"
+mkdir -p "$results_root"
+results_dir="$results_root/$(date +%Y%m%d_%H%M%S)"
+mkdir "$results_dir"
 
 # Save Stage 2/3 results to the permanent results directory.
 if [ -d "$dir_processed_qsm" ]; then
     cp -r "$dir_processed_qsm" "$results_dir/"
+    if ! diff -qr "$dir_processed_qsm" "$results_dir/processed-qsm"; then
+        echo "ERROR: permanent result verification failed; working data retained"
+        exit 1
+    fi
+    echo "Permanent processed-qsm results verified against working copy"
 
     if [[ "$processing_mode" == "qsm-only" ]]; then
         echo "Saved native-space QSM results to: $results_dir/processed-qsm"
@@ -156,12 +217,23 @@ else
     exit 1
 fi
 
+selection_manifest="$dir_sorted_dicoms/ge_selection_manifest.json"
+if [[ -f "$selection_manifest" ]]; then
+    cp "$selection_manifest" "$results_dir/ge_selection_manifest.json"
+    cmp -s "$selection_manifest" "$results_dir/ge_selection_manifest.json" || { echo "ERROR: saved selection manifest verification failed; working data retained"; exit 1; }
+    echo "Source-selection manifest saved and verified: $results_dir/ge_selection_manifest.json"
+fi
+
 echo "Results saved to: $results_dir"
 
 echo "Done"
 
 # Save the complete per-run pipeline log with the permanent results
 if [ -n "${QSM_PIPELINE_LOG:-}" ] && [ -f "$QSM_PIPELINE_LOG" ]; then
+    echo "Saving pipeline log to: $results_dir/pipeline.log"
     cp "$QSM_PIPELINE_LOG" "$results_dir/pipeline.log"
-    echo "Saved pipeline log to: $results_dir/pipeline.log"
+    cmp -s "$QSM_PIPELINE_LOG" "$results_dir/pipeline.log" || { echo "ERROR: saved pipeline log verification failed; working data retained"; exit 1; }
 fi
+
+# Reached only after result saving and verification finish successfully.
+results_save_complete=true

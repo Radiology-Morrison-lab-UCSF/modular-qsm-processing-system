@@ -72,6 +72,11 @@ ParseInputs() {
 }
 
 CreateWorkingDir() {
+  # Use the consolidated run directory when no explicit working path was supplied.
+  if [[ -z "${dir_working:-}" && -n "${QSM_RUN_DIR:-}" ]]; then
+    dir_working="$QSM_RUN_DIR/stage2"
+    echo "Using consolidated Stage 2 working directory: $dir_working"
+  fi
   # Set up paths
   if [[ -z "$dir_working" ]]; then
     local scratch_root="${QSM_WORK_ROOT:-/scratch}"
@@ -153,6 +158,7 @@ RunQSMXTPipeline() {
     [ -f "$loc_qsm_apptainer_image" ] || { echo "ERROR: container not found"; exit 1; }
 
 	    apptainer run \
+    --bind "$dir_this_module/process-qsm-resumable.sh:/opt/process-qsm.sh:ro" \
 	      "${apptainer_cleanenv_args[@]}" \
 	      --no-home \
 	      --nv \
@@ -168,12 +174,14 @@ RunQSMXTPipeline() {
       --dicoms "/working/$dir_dicoms_raw_relative" \
       --out "/working/$dir_qsmxt_out_relative" \
       --tmp "/working/tmp" \
+    "${qsm_resume_args[@]}" \
       --realimag_ge
   else
     echo "Running QSMxT pipeline for standard format"
     [ -f "$loc_qsm_apptainer_image" ] || { echo "ERROR: container not found"; exit 1; }
 
 	    apptainer run \
+    --bind "$dir_this_module/process-qsm-resumable.sh:/opt/process-qsm.sh:ro" \
 	      "${apptainer_cleanenv_args[@]}" \
 	      --no-home \
 	      --nv \
@@ -188,7 +196,8 @@ RunQSMXTPipeline() {
       "$loc_qsm_apptainer_image" \
       --dicoms "/working/$dir_dicoms_raw_relative" \
       --out "/working/$dir_qsmxt_out_relative" \
-      --tmp "/working/tmp"
+      --tmp "/working/tmp" \
+    "${qsm_resume_args[@]}"
   fi
 }
 
@@ -223,6 +232,7 @@ RunQSMOnlyPipeline() {
   fi
 
   apptainer run \
+    --bind "$dir_this_module/process-qsm-resumable.sh:/opt/process-qsm.sh:ro" \
     "${apptainer_cleanenv_args[@]}" \
     --no-home \
     --nv \
@@ -238,6 +248,7 @@ RunQSMOnlyPipeline() {
     --dicoms "/working/$dir_dicoms_raw_relative" \
     --out "/working/$dir_qsmxt_out_relative" \
     --tmp "/working/tmp" \
+    "${qsm_resume_args[@]}" \
     "${qsm_only_args[@]}"
 
   echo "QSM-only reconstruction completed."
@@ -359,17 +370,7 @@ AlignWithFGATIRAndClampValues() {
 # Parse inputs and create working directory
 ParseInputs "$@"
 
-# Ensure input directories are on a shared filesystem accessible to compute nodes
-CheckInputPathsShared() {
-  for d in "$dir_input_unprocessed_qsm_dicoms" "$dir_input_t1_dicoms" "$dir_input_fgatir_dicoms"; do
-    if [[ "$d" == /tmp/* ]]; then
-      echo "ERROR: Input directory '$d' is under /tmp, which may not be shared with SLURM compute nodes."
-      echo "Use a shared path (e.g., under /mnt/nfs/...) and rerun."
-      exit 1
-    fi
-  done
-}
-CheckInputPathsShared
+# Processing runs locally; input paths need not be shared with compute nodes.
 
 ###############################################################
 # SLURM wrapper disabled
@@ -401,7 +402,27 @@ echo "QSM_BACKEND=$QSM_BACKEND"
 # Set paths
 source "$dir_this_module/paths.sh"
 SetPaths "$dir_working"
-ClearStage2WorkingState
+case "${QSM_RESUME:-0}" in
+  0) ClearStage2WorkingState ;;
+  1)
+    [[ "$QSM_BACKEND" == qsmxt && -n "${QSM_RUN_DIR:-}" && "$dir_working" == "$QSM_RUN_DIR/stage2" && -f "$dir_runtime_tmp/.qsm-workflow-path" ]] || { echo "ERROR: resume requires a retained QSMxT run and workflow pointer" >&2; exit 1; }
+    echo "Resume: preserving Stage 2 inputs, outputs, and workflow cache"
+    ;;
+  *) echo "ERROR: invalid internal resume setting" >&2; exit 1 ;;
+esac
+
+qsm_resume_args=()
+if [[ "${QSM_RESUME:-0}" == 1 ]]; then
+  pointer="$dir_runtime_tmp/.qsm-workflow-path"
+  [[ ! -L "$pointer" ]] || { echo "ERROR: workflow pointer is a symbolic link" >&2; exit 1; }
+  workflow_path=$(cat "$pointer")
+  [[ "$workflow_path" =~ ^/working/tmp/tmpdir-[A-Za-z0-9]+$ ]] || { echo "ERROR: invalid saved workflow path" >&2; exit 1; }
+  workflow_host="$dir_runtime_tmp/${workflow_path##*/}"
+  [[ ! -L "$workflow_host" && -d "$workflow_host/bids" && -f "$workflow_host/.qsm-preparation-complete" ]] || { echo "ERROR: prepared workflow missing; automatic resume refused" >&2; exit 1; }
+  [[ "$(realpath -e "$workflow_host")" == "$(realpath -e "$dir_runtime_tmp")/${workflow_path##*/}" ]] || { echo "ERROR: workflow resolves outside the expected location" >&2; exit 1; }
+  qsm_resume_args=(--resume-workflow "$workflow_path")
+  echo "Validated retained workflow: $workflow_path"
+fi
 
 # Disable --cleanenv only for STI (needed if you ever run MATLAB inside the container).
 if [[ "$qsm_only" == "true" ]]; then
