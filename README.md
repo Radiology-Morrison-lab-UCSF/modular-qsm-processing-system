@@ -1,202 +1,165 @@
-# Modular QSM System
+# Modular QSM Processing System
 
-This code forms the foundation for a modular image processing system that contains the following stages:
+This Linux pipeline organizes DICOM input, reconstructs quantitative susceptibility maps (QSM), aligns results to an anatomical reference, and exports derived DICOM series. Processing can use either QSMxT or STI Suite.
 
-* Input - recieves images (typically from PACS)
-* Processing - processes images into processed NIfTI files
-* Dicom conversion - converts NIfTI files into DICOMs for use in clinical software
-* Output - sends images (typically to PACS)
+This is research software, not a medical device. Validate image orientation, registration, and output values for each acquisition and viewing system before research use. Do not use it to make clinical decisions.
 
-All stages can be swapped so long as code in this repository is updated to reflect any required arguments. 
+## Requirements
 
-You may need some basic IT help to initially set this up. Please read this full Read Me before beginning installation.
+- Linux x86-64; Ubuntu is the primary tested environment.
+- Apptainer with ORAS registry support, network access to Docker Hub, and `sha256sum`.
+- Bash and common GNU/Linux utilities, including `flock`, `realpath`, `find`, `cp`, and `diff`.
+- For optional directory monitoring: network access, Git, `curl`, and `unzip` for the monitor and pinned `dcm2niix` installation.
+- For the STI backend: host MATLAB available as `matlab` (or configure `MATLAB_CMD`) and an installed STI Suite (configure `DIR_STISUITE`). QSMxT does not require host MATLAB.
+- Scratch and results storage with enough capacity for the input DICOMs, converted images, intermediate processing data, and retained outputs. Use storage appropriate for protected imaging data.
 
-## Getting Started
+The installers use the selected Apptainer image for QSM/DICOM tooling. They do not install a host Python environment or a host .NET SDK for DICOM export.
 
-On an Ubuntu system (others may work but are untested), cd to the top directory and run `./install.sh`
+## Install
 
-Either replace the stages with your own modules, or use what is built in by default. If you choose the default set up  you will still need to customise Input and Output stages (see notes within _Default Stages_, below)
+Run from the repository root. The installer downloads the selected versioned image and verifies its SHA-256 digest before placing it in `02_processing/default-module/`.
 
-Run the system by running `./main.sh` and providing your dicoms in the way your input module expects. The default input stage will either monitor a directory for data or you can trigger processing without monitoring folders (see Default Stages for details)
-
-## Architecture
-
-The system is written in bash - and expects Linux. Bash is not necessarily optimal for a project of this size but does ensure that it should be editable by most people working in medical imaging, as well as hospital IT. 
-
-This code is designed to be as modular, as readily-modifiable, and as extensible as possible. This means there are aspects that feel verbose for the default implementation. 
-
-The basic structure is recursive. The system has:
-* `./main.sh` which is the entry point to the application. 
-* `./install.sh` which must be called once, before you use the application, to set it up. 
-* Processing stages/modules
-
-Each processing stage/module has the same structure:
-* a `main.sh` file
-* an `install.sh`.
-* Potentially child stages/modules
-
-### Install
-
-Calling `install.sh` will call the `install.sh` of the child modules. These install the system.
-
-e.g.
-For example, consider the following set up:
-
-```
-install.sh
-main.sh
-    /01-preprocessing/
-        install.sh
-        main.sh
-    /02-processing/
-        install.sh
-        main.sh
-    /03-post-processing
-        install.sh
-        main.sh
+```bash
+bash install.sh --backend qsmxt --with-monitoring
 ```
 
-Here `./install.sh` would probably only contain:
+Choose one backend or install both:
 
-```
-#!/bin/bash
-
-bash ./01-preprocessing/install.sh
-bash ./02-processing/install.sh 
-bash ./03-postprocessing/install.sh
-
+```bash
+bash install.sh --backend qsmxt
+bash install.sh --backend sti
+bash install.sh --backend both --with-monitoring
 ```
 
-While `./01-preprocessing/install.sh` might do something like download code or install packages
+`--with-monitoring` installs the optional directory watcher. Without it, you can invoke the input handler manually for one scan-session directory. The STI backend also needs host MATLAB and STI Suite configured as described below.
 
-```
-#!/bin/bash
+## Input And Selection
 
-apt-get install some-dependency
+For monitoring, place one scan-session directory at a time under the watched input directory. The session directory should contain the DICOM series for that exam; do not copy loose DICOM files directly into the watched root. The default watcher delay is one minute. Increase it in `01_input/default-module/main.sh` if data transfer may take longer.
 
-git clone https://github.com/some-great-imaging-tool.git
+The input handler looks for series names matching `*QSM*`, `*FGATIR*`, and `*T1*`; `*SPGR*` is the fallback anatomical series name. GE inputs use the GE series-selection helper. Siemens QSM series with matching names are merged. Inspect the selected series and `ge_selection_manifest.json` for each acquisition.
 
-```
+Processing mode is selected from the available anatomy:
 
-### main.sh
+- With T1 and/or FGATIR, the full workflow runs. If only one anatomical series is present, it is used for both anatomical roles.
+- If neither is present, the handler selects QSM-only mode. QSM-only reconstruction is currently supported only by the QSMxT backend; it does not create aligned DICOMs or a hybrid.
 
-`main.sh` files process collect, move, or process the imaging data.
+To process one input directory without monitoring, configure the environment as below, then run:
 
-If a parent module has child modules, `main.sh` of the parent should call the `main.sh` files of the children. 
-
-### Syncronous
-When all child `main.sh` are syncronous, they are simply called one by one by the parent `main.sh`. 
-
-For example, consider the following set up:
-
-```
-install
-main.sh
-    /01-preprocessing/
-        install.sh
-        main.sh
-    /02-processing/
-        install.sh
-        main.sh
-    /03-post-processing
-        install.sh
-        main.sh
+```bash
+bash 01_input/default-module/on-directory-created.sh /path/to/one-scan-session
 ```
 
-If all modules here are syncronous, the top `./main.sh` would consist of something like
+Do not run a manual job at the same time as a monitored job for the same user.
+The manual handler stops the directory watcher before processing; run `bash main.sh` again afterward to resume monitoring.
 
-```
-#/bin/bash
+## Configure And Run
 
-# Parse inputs
-input_file="$1"
-working_directory="$2"
+The pipeline reads these environment variables:
 
-# Call child modules
-bash ./01-preprocessing/main.sh "$input_file" "$working_directory"
-bash ./02-processing/main.sh "$working_directory"
-bash ./03-postprocessing/main.sh "$working_directory"
+| Variable | Purpose | Default |
+| --- | --- | --- |
+| `QSM_BACKEND` | `qsmxt` or `sti` | `qsmxt` |
+| `QSM_WORK_ROOT` | Root for per-run scratch data | `${TMPDIR:-/tmp}/qsm-pipeline-work` |
+| `QSM_RESULTS_ROOT` | Permanent timestamped result directories | `$HOME/QSM-Pipeline-Results` |
+| `QSM_INPUT_WATCH_DIR` | Directory watched by `bash main.sh` | `$HOME/QSM-Pipeline-Input` |
+| `DIR_STISUITE` | Host STI Suite installation; required for `sti` | unset |
+| `MATLAB_CMD` | MATLAB executable or site wrapper | `matlab` |
+| `GENERATE_HYBRID` | Set to `1` to create the optional hybrid DICOM series | `0` |
+| `HYBRID_QSM_OPACITY` | QSM contribution to the display blend, from `0` to `1` | `0.30` |
 
-```
+Use separate writable locations for scratch and permanent results. The input watch directory should not be inside either directory.
 
-Each of `/01-preprocessing/main.sh`, `./02-processing/main.sh`, and `./03-postprocessing/main.sh` do some kind of image processing.
+### QSMxT With Bash
 
-### Asyncronous
-
-`main.sh` scripts can be asyncronous - that is, they return before it finishing running because they use something like `nohup` or slurm jobs.
-
-When a child module is asyncronous, they should be provided with a callback script to execute when they complete so that processing continues in sibling modules.
-
-For example, let us say that Step 2 in our example was asyncronous. Our solution might now look like:
-
-
-The top `./main.sh`:
-
-```
-#/bin/bash
-
-# Parse inputs
-input_file="$1"
-working_directory="$2"
-
-# Call child modules
-bash ./01-preprocessing/main.sh "$input_file" "$working_directory"
-bash ./02-processing/main.sh "$working_directory" --callback "./03-postprocessing/main.sh"
-
+```bash
+export QSM_BACKEND=qsmxt
+export QSM_WORK_ROOT=/path/to/local-scratch/qsm-work
+export QSM_RESULTS_ROOT=/path/to/permanent-results
+export QSM_INPUT_WATCH_DIR=/path/to/incoming-sessions
+export GENERATE_HYBRID=1
+export HYBRID_QSM_OPACITY=0.50
+bash main.sh
 ```
 
-`./02-processing/main.sh`:
+### QSMxT With tcsh
 
-```
-#/bin/bash
-
-# Parse inputs
-working_directory="$1"
-callback="$2"
-
-# Do work and callback the next step when completed
-nohup bash -c "process-image.sh $working_directory && \
-                \"$callback\" \"$working_directory\""
-
+```tcsh
+setenv QSM_BACKEND qsmxt
+setenv QSM_WORK_ROOT /path/to/local-scratch/qsm-work
+setenv QSM_RESULTS_ROOT /path/to/permanent-results
+setenv QSM_INPUT_WATCH_DIR /path/to/incoming-sessions
+setenv GENERATE_HYBRID 1
+setenv HYBRID_QSM_OPACITY 0.50
+bash main.sh
 ```
 
-## Default Stages
+### STI With Bash
 
-<span style="color:red; font-weight:bold">The default stages each have their own README.md file. Please READ these before running. See those directories for detail on how they function. In brief:</span>
+```bash
+export QSM_BACKEND=sti
+export DIR_STISUITE=/path/to/STISuite_V3.0
+export MATLAB_CMD=matlab
+export QSM_WORK_ROOT=/path/to/local-scratch/qsm-work
+export QSM_RESULTS_ROOT=/path/to/permanent-results
+export QSM_INPUT_WATCH_DIR=/path/to/incoming-sessions
+export GENERATE_HYBRID=1
+export HYBRID_QSM_OPACITY=0.50
+bash main.sh
+```
 
-1. You call `./main.sh` without arguments
-1. The input stage sets up listening for new directories of dicoms in a location on your system. It is an asyncronous module and will execute the next stages every time a new directory is created. 
-1. The processing stage processes QSM images, the result being a collection of nifti files. `
-1. The dicom generation stage converts the processed QSM into a new DICOM series
-1. The output stage moves these to a network location where they will automatically be pushed to PACS.
+### STI With tcsh
 
-### Debugging the default stages
+```tcsh
+setenv QSM_BACKEND sti
+setenv DIR_STISUITE /path/to/STISuite_V3.0
+setenv MATLAB_CMD matlab
+setenv QSM_WORK_ROOT /path/to/local-scratch/qsm-work
+setenv QSM_RESULTS_ROOT /path/to/permanent-results
+setenv QSM_INPUT_WATCH_DIR /path/to/incoming-sessions
+setenv GENERATE_HYBRID 1
+setenv HYBRID_QSM_OPACITY 0.50
+bash main.sh
+```
 
-To debug these default modules, you can read outputs in ./input/nohup.out, or in log files added to your dicom directory. 
+If your site provides MATLAB through environment modules, load its module in the same shell before starting the pipeline. For example, `module load SCS/matlab/R2022b` is specific to UCSF and is not a universal command.
 
-## Integrating with PACS
+Hybrid generation is disabled by default; set `GENERATE_HYBRID=0` to disable it explicitly. At opacity `0.50`, the display blend uses equal contributions from FGATIR and QSM. The hybrid is for visualization only; use the QSM NIfTI or QSM DICOM series for quantitative analysis.
 
-To integrate with PACS the Input and Output stages must be altered. There is no one-sized fits all solution for this. Contact your PACS IT for help in setting this up.
+## Results And Retention
 
-### Input
+Each completed run creates a timestamped directory under `QSM_RESULTS_ROOT` (default `$HOME/QSM-Pipeline-Results`). It contains `processed-qsm/`, the saved pipeline log, and, for GE selection, a selection manifest. Common outputs include:
 
-Set up a DICOM node that your scanner can push to. When DICOMs are pushed, this node should copy the files into the directory monitored by the Input module.
+- `processed-qsm/final_qsm.nii.gz`: final QSM NIfTI.
+- `processed-qsm/dicoms/`: generated QSM DICOM series.
+- `processed-qsm/dicoms-rescaled/`: DICOMs with QSM display rescale tags.
+- `processed-qsm/dicoms-hybrid/`: optional FGATIR/QSM display blend, created only when hybrid generation is enabled.
+- `processed-qsm/raw_phase/` and `processed-qsm/unwrapped_phase/`: STI diagnostic phase images when produced by that workflow.
+- `pipeline.log` and, for GE selection, `ge_selection_manifest.json`.
 
-### Output
+Intermediate work is created under `$QSM_WORK_ROOT/qsm-run.*` (or the default scratch root) and is currently retained after both successful and failed runs for debugging. The log prints the exact run directory. Review storage use and remove retained data according to local policy; the pipeline does not currently implement resume support. Leave `QSM_RESUME` unset or `0`.
 
-Monitor the output directory. When new dicom files arrive, use a storescu instance to push them to PACS.
+The final PACS-send stage is not currently invoked by `input-callback.sh`. Generated DICOMs remain in the result directory; configure and validate a site-specific output/PACS integration separately.
 
-## Disclaimer
-### Subject to change
+## Release Images And Citations
 
-All aspects of this code base are subject to change without notice.
+The installer pulls versioned Apptainer images from Docker Hub using ORAS:
 
-### Not a registered medical device
+| Backend | Image reference | SHA-256 |
+| --- | --- | --- |
+| QSMxT | `oras://docker.io/gamouzandeh/qsm-processing-qsmxt:4.0.0` | `3a6cb10f0bc7c89ffaf51943d47a7be808c7b423f464c27225ebeec3b8dac9fe` |
+| STI | `oras://docker.io/gamouzandeh/qsm-processing-sti:2.0.0` | `10beb602b94bd8973d6e3c41aec54ec653f591b06d10478985c67b4b6d3619e4` |
 
-This repository and its associated code is not a registered medical device and has not undergone third-party testing or verification of any kind.
+The corresponding local SIF files are named `qsm-processing-qsmxt-4.0.0.sif` and `qsm-processing-sti-2.0.0.sif`. They are downloaded by `install.sh` and are not source files to commit to Git. Cite the exact image versions and the upstream software used in the selected workflow, including QSMxT, HD-BET, dcm2niix, Apptainer, and STI Suite when applicable. Use the citation details supplied by each upstream project.
 
-Unless required by applicable law or agreed to in writing, software distributed under the License is distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied. See the License for the specific language governing permissions and limitations under the License.
+## Validation And Limitations
 
-## Licenses
-Copyright 2025 Lee Reid and UCSF
-Licensed under the Apache License, Version 2.0 (the "License"); you may not use this file except in compliance with the License. You may obtain a copy of the License at http://www.apache.org/licenses/LICENSE-2.0
+- The repository has been exercised with GE and Siemens CPU workflows. GPU inference has not been validated; do not assume GPU results are equivalent.
+- QSMxT resume is not supported by the current wrapper. Start a fresh run rather than setting `QSM_RESUME=1`.
+- DICOM slice selection, orientation, registration, and viewer display can vary by scanner and PACS. Inspect the generated series visually and confirm alignment before research use.
+- The default `04_output` module is site-specific and is not connected to the active callback flow.
+- This repository and its outputs have not undergone clinical validation and are not a registered medical device.
+
+## License
+
+Copyright 2025 Lee Reid and UCSF. See [LICENSE](LICENSE) and [NOTICE](NOTICE). Unless required by applicable law or agreed to in writing, this software is provided on an "AS IS" basis, without warranties or conditions of any kind.

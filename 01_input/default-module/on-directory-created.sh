@@ -32,7 +32,7 @@ export QSM_PIPELINE_LOG="$pipeline_root/pipeline.log"
 exec >> "$QSM_PIPELINE_LOG" 2>&1
 echo "Input data directory: $dir_created"
 #dir_organised_dicoms=$(mktemp -d) # this can be changed but must NOT be inside of the folder that is monitored for new dicoms
-run_storage_root="${QSM_WORK_ROOT:-/mnt/nfs/rad/data/morrison/wip/ghoncheh/1-QSM-Pipeline-Project/tmp}"
+run_storage_root="${QSM_WORK_ROOT:-${TMPDIR:-/tmp}/qsm-pipeline-work}"
 mkdir -p "$run_storage_root"
 export QSM_RUN_DIR
 QSM_RUN_DIR=$(mktemp -d "$run_storage_root/qsm-run.XXXXXX")
@@ -110,7 +110,40 @@ DeleteFilesOnly() {
 
 }
 
+# Portable STI input tools; QSMxT retains its existing route.
+SelectSTIInputImage() {
+    source "$pipeline_root/qsm-container-config.sh"
+    case "${QSM_BACKEND:-qsmxt}" in
+        sti) sti_input_image="${STI_CONTAINER:?STI_CONTAINER is not configured}" ;;
+        qsmxt) sti_input_image="${QSMXT_CONTAINER:?QSMXT_CONTAINER is not configured}" ;;
+        *) LogError "QSM_BACKEND must be qsmxt or sti" ;;
+    esac
+    [[ -f "$sti_input_image" ]] || LogError "STI container missing: $sti_input_image"
+}
+
 GetScannerVendor() {
+    if [[ "${QSM_BACKEND:-qsmxt}" == sti || "${QSM_BACKEND:-qsmxt}" == qsmxt ]]; then
+        SelectSTIInputImage
+        local vendor_code vendor_value
+        vendor_code='import pathlib,sys,pydicom
+for p in sorted(pathlib.Path("/source").rglob("*")):
+    if not p.is_file(): continue
+    try:
+        ds=pydicom.dcmread(str(p),stop_before_pixels=True)
+        value=str(getattr(ds,"Manufacturer", "")).strip().lower()
+    except Exception:
+        continue
+    if value:
+        print(value)
+        sys.exit(0)
+raise SystemExit("No readable DICOM Manufacturer found")'
+        vendor_value=$(apptainer exec --cleanenv --no-home --bind "$1:/source:ro" "$sti_input_image" /opt/env/bin/python -c "$vendor_code") || LogError "STI vendor detection failed"
+        scanner_vendor="$vendor_value"
+        merge_qsm_dirs=false
+        if [[ "$scanner_vendor" == *siemens* ]]; then merge_qsm_dirs=true; fi
+        Log "Scanner vendor detected inside STI container: $scanner_vendor"
+        return 0
+    fi
     local search_dir="$1"
     local first_dicom
     local vendor_value
@@ -148,6 +181,21 @@ GetScannerVendor() {
 }
 
 CheckDataFormat() {
+    if [[ "${QSM_BACKEND:-qsmxt}" == sti || "${QSM_BACKEND:-qsmxt}" == qsmxt ]]; then
+        SelectSTIInputImage
+        [[ -n "${QSM_RUN_DIR:-}" && -d "$QSM_RUN_DIR" ]] || LogError "Format check requires an existing QSM_RUN_DIR"
+        local format_dir has_real_imag
+        mkdir -p "$QSM_RUN_DIR/format-check"
+        format_dir=$(mktemp -d "$QSM_RUN_DIR/format-check/check.XXXXXX") || return 1
+        Log "Checking format inside STI container; conversion log: $format_dir/dcm2niix.log"
+        apptainer exec --cleanenv --no-home --bind "$1:/source:ro" --bind "$format_dir:/converted:rw" "$sti_input_image" /opt/env/bin/dcm2niix -b n -z n -f "%s" -o /converted /source > "$format_dir/dcm2niix.log" 2>&1 || LogError "STI format conversion failed; inspect $format_dir/dcm2niix.log"
+        find "$format_dir" -maxdepth 1 -type f -name "*.nii" -print -quit | grep -q . || LogError "STI format check produced no NIfTI files"
+        has_real_imag=$(find "$format_dir" -maxdepth 1 -type f -name "*.nii" \( -iname "*real*" -o -iname "*imaginary*" \) | wc -l)
+        data_format=standard
+        if [[ "$has_real_imag" -gt 0 ]]; then data_format=realimag; fi
+        Log "STI data format: $data_format; temporary conversion retained: $format_dir"
+        return 0
+    fi
     # Check if dcm2niix produces real/imaginary files to determine data format
     local dir_to_check="$1"
     if [[ -z "${QSM_RUN_DIR:-}" || ! -d "$QSM_RUN_DIR" ]]; then
@@ -193,17 +241,27 @@ OrganiseDicoms() {
     if [[ "$scanner_vendor" == "ge medical systems" || "$scanner_vendor" == "ge healthcare" ]]; then
         Log "GE scanner: selecting latest matching series and copying only selected folders"
         source "$pipeline_root/qsm-container-config.sh"
-        local ge_image="$QSMXT_CONTAINER"
+        local ge_image
+        case "${QSM_BACKEND:-qsmxt}" in
+            qsmxt) ge_image="$QSMXT_CONTAINER" ;;
+            sti) ge_image="$STI_CONTAINER" ;;
+            *) LogError "QSM_BACKEND must be qsmxt or sti" ;;
+        esac
         local ge_helper="$dir_of_this_script/helpers/ge_select_and_copy.py"
         [ -f "$ge_image" ] || LogError "GE container missing: $ge_image"
         [ -f "$ge_helper" ] || LogError "GE helper missing: $ge_helper"
-        apptainer exec --cleanenv --bind "$dir_created:$dir_created:ro" --bind "$dir_of_this_script/helpers:/helpers:ro" --bind "$dir_organised_dicoms:$dir_organised_dicoms:rw" "$ge_image" python /helpers/ge_select_and_copy.py "$dir_created" --copy "$dir_organised_dicoms" || LogError "GE selection/copy failed; stopping processing"
+        apptainer exec --cleanenv --bind "$dir_created:$dir_created:ro" --bind "$dir_of_this_script/helpers:/helpers:ro" --bind "$dir_organised_dicoms:$dir_organised_dicoms:rw" "$ge_image" /opt/env/bin/python /helpers/ge_select_and_copy.py "$dir_created" --copy "$dir_organised_dicoms" || LogError "GE selection/copy failed; stopping processing"
         Log "GE selection manifest: $dir_organised_dicoms/ge_selection_manifest.json"
         return 0
     fi
     cp -r "$dir_created" "$dir_organised_dicoms"
     ls "$dir_organised_dicoms"
+    if [[ "${QSM_BACKEND:-qsmxt}" == sti || "${QSM_BACKEND:-qsmxt}" == qsmxt ]]; then
+        SelectSTIInputImage
+        apptainer exec --cleanenv --no-home --bind "$dir_organised_dicoms:/organized:rw" "$sti_input_image" /opt/env/bin/dcm2niix -r y -f "renamed/%s_%d/%4r_%o.dcm" /organized || LogError "STI DICOM organization failed"
+    else
     "$dir_of_this_script/dcm2niix" -r y -f "renamed/%s_%d/%4r_%o.dcm" "$dir_organised_dicoms"
+    fi
     # remove non-renamed files
     # move what's in renamed up one dir
     mv "$dir_organised_dicoms/renamed/"* $dir_organised_dicoms/

@@ -33,6 +33,27 @@ ParseArgs() {
     fi
 }
 
+# STI export uses only the portable backend container.
+if [[ ${QSM_BACKEND:-qsmxt} == sti || ${QSM_BACKEND:-qsmxt} == qsmxt ]]; then
+    ParseArgs "$@"
+    source "$(dirname -- "$(realpath -- "${BASH_SOURCE[0]}")")/../../qsm-container-config.sh"
+    case "${QSM_BACKEND:-qsmxt}" in
+        sti) image="${STI_CONTAINER:?STI_CONTAINER is not configured}" ;;
+        qsmxt) image="${QSMXT_CONTAINER:?QSMXT_CONTAINER is not configured}" ;;
+    esac
+    [[ -f "$image" ]] || { echo ERROR: STI tools container missing >&2; exit 1; }
+    [[ -n "${QSM_RUN_DIR:-}" && -d "${QSM_RUN_DIR:-}" ]] || { echo ERROR: QSM_RUN_DIR must identify an existing run directory >&2; exit 1; }
+    qsm_file=$(realpath -e "$loc_processed_qsm")
+    ref_dir=$(realpath -e "$dir_raw_fgatir")
+    mkdir -p "$dir_dicoms_out"
+    out_dir=$(realpath -e "$dir_dicoms_out")
+    out_parent=$(dirname "$out_dir")
+    out_name=$(basename "$out_dir")
+    run_dir=$(realpath -e "$QSM_RUN_DIR")
+    echo Running selected-backend DICOM export inside portable container
+    exec apptainer exec --cleanenv --no-home          --env "QSM_BACKEND=${QSM_BACKEND:-qsmxt}" --env QSM_RUN_DIR=/run          --env GENERATE_HYBRID="${GENERATE_HYBRID:-0}"          --env HYBRID_QSM_OPACITY="${HYBRID_QSM_OPACITY:-0.30}"          --env SKIP_QSM_RESCALE="${SKIP_QSM_RESCALE:-0}"          --bind "$qsm_file:/input/$(basename -- "$qsm_file"):ro"          --bind "$ref_dir:/fgatir:ro"          --bind "$out_parent:/output:rw"          --bind "$run_dir:/run:rw"          "$image" bash /opt/dicom-tools/stage3-portable.sh          --processed-qsm "/input/$(basename -- "$qsm_file")" --fgatir-dicoms-dir /fgatir          --out-dir "/output/$out_name"
+fi
+
 SetPaths
 ParseArgs "$@"
 

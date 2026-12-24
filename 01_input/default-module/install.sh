@@ -67,5 +67,4 @@ InstallDirectoryWatcher() {
     fi
 }
 
-InstallDcm2niix
 InstallDirectoryWatcher

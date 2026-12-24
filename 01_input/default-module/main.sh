@@ -23,9 +23,10 @@ pkill -f DirectoryCreatedWatcher 2>/dev/null || true
 trap "bash \"$dir_of_this_script/kill-directory-monitoring.sh\"" EXIT INT TERM
 
 
-# Change this to fit your system
-#dir_to_watch=$(realpath /data/morrison/wip/eric/QSM-Project/ISMRM-Testing/Listen-To-Directory)
-dir_to_watch=$(realpath /data/morrison/wip/ghoncheh/1-QSM-Pipeline-Project/QSM-Pipeline-Results/Listen-To-Directory)
+# Set QSM_INPUT_WATCH_DIR to override the default watched directory.
+dir_to_watch="${QSM_INPUT_WATCH_DIR:-$HOME/QSM-Pipeline-Input}"
+mkdir -p "$dir_to_watch"
+dir_to_watch=$(realpath "$dir_to_watch")
 
 # This will call on-directory-created.sh one minute after a new directory is made
 # If you are pushing from a scanner, change that 1 minute to a much longer period

@@ -158,7 +158,6 @@ RunQSMXTPipeline() {
     [ -f "$loc_qsm_apptainer_image" ] || { echo "ERROR: container not found"; exit 1; }
 
 	    apptainer run \
-    --bind "$dir_this_module/process-qsm-resumable.sh:/opt/process-qsm.sh:ro" \
 	      "${apptainer_cleanenv_args[@]}" \
 	      --no-home \
 	      --nv \
@@ -174,14 +173,12 @@ RunQSMXTPipeline() {
       --dicoms "/working/$dir_dicoms_raw_relative" \
       --out "/working/$dir_qsmxt_out_relative" \
       --tmp "/working/tmp" \
-    "${qsm_resume_args[@]}" \
       --realimag_ge
   else
     echo "Running QSMxT pipeline for standard format"
     [ -f "$loc_qsm_apptainer_image" ] || { echo "ERROR: container not found"; exit 1; }
 
 	    apptainer run \
-    --bind "$dir_this_module/process-qsm-resumable.sh:/opt/process-qsm.sh:ro" \
 	      "${apptainer_cleanenv_args[@]}" \
 	      --no-home \
 	      --nv \
@@ -196,8 +193,7 @@ RunQSMXTPipeline() {
       "$loc_qsm_apptainer_image" \
       --dicoms "/working/$dir_dicoms_raw_relative" \
       --out "/working/$dir_qsmxt_out_relative" \
-      --tmp "/working/tmp" \
-    "${qsm_resume_args[@]}"
+      --tmp "/working/tmp"
   fi
 }
 
@@ -232,7 +228,6 @@ RunQSMOnlyPipeline() {
   fi
 
   apptainer run \
-    --bind "$dir_this_module/process-qsm-resumable.sh:/opt/process-qsm.sh:ro" \
     "${apptainer_cleanenv_args[@]}" \
     --no-home \
     --nv \
@@ -248,7 +243,6 @@ RunQSMOnlyPipeline() {
     --dicoms "/working/$dir_dicoms_raw_relative" \
     --out "/working/$dir_qsmxt_out_relative" \
     --tmp "/working/tmp" \
-    "${qsm_resume_args[@]}" \
     "${qsm_only_args[@]}"
 
   echo "QSM-only reconstruction completed."
@@ -351,19 +345,23 @@ RunSTIReconstructionOnHost() {
 
 
 AlignWithFGATIRAndClampValues() {
-  echo "Align with FGATIR"
-  cd "$dir_this_module"
-  echo "$dir_this_module"
-  source ./env/bin/activate
-  mkdir -p "$dir_aligned_qsm_out"
-  which python
-  loc_dcm2niix="${loc_dcm2niix:-$(command -v dcm2niix || true)}"
-  if [[ -z "$loc_dcm2niix" ]]; then
-      echo "Error: dcm2niix path not set or found. Please install dcm2niix and ensure it is in PATH."
-      exit 1
-  fi
-  python -m main --dir_input_dicoms "$dir_dicoms_raw" --dir_input_qsmxt "$dir_qsmxt_out" --qsm_filename "$fn_qsmxt_qsm_processed" --output_dir "$dir_aligned_qsm_out" --dcm2niix "$loc_dcm2niix"
-  echo "Alignment complete"
+    echo "Aligning ${QSM_BACKEND} results using portable container"
+    local alignment_image="${loc_qsm_apptainer_image:?Backend image is not configured}"
+    [[ -f "$alignment_image" ]] || { echo "ERROR: Backend alignment container missing" >&2; return 1; }
+    mkdir -p "$dir_aligned_qsm_out"
+    local cache_dir
+    cache_dir=$(mktemp -d "${dir_aligned_qsm_out%/}/alignment-cache.XXXXXX") || return 1
+    apptainer exec --cleanenv --no-home --cwd /opt/alignment \
+      --env "QSM_BACKEND=$QSM_BACKEND" --env MPLCONFIGDIR=/cache/matplotlib --env XDG_CACHE_HOME=/cache \
+      --bind "$dir_dicoms_raw:/inputs/dicoms:rw" \
+      --bind "$dir_qsmxt_out:/inputs/qsm:ro" \
+      --bind "$dir_aligned_qsm_out:/output:rw" \
+      --bind "$cache_dir:/cache:rw" \
+      "$alignment_image" /opt/alignment-env/bin/python /opt/alignment/main.py \
+      --dir_input_dicoms /inputs/dicoms --dir_input_qsmxt /inputs/qsm \
+      --qsm_filename "$fn_qsmxt_qsm_processed" --output_dir /output \
+      --dcm2niix /opt/env/bin/dcm2niix || return 1
+    echo "${QSM_BACKEND} container alignment complete"
 }
 
 
@@ -402,27 +400,12 @@ echo "QSM_BACKEND=$QSM_BACKEND"
 # Set paths
 source "$dir_this_module/paths.sh"
 SetPaths "$dir_working"
-case "${QSM_RESUME:-0}" in
-  0) ClearStage2WorkingState ;;
-  1)
-    [[ "$QSM_BACKEND" == qsmxt && -n "${QSM_RUN_DIR:-}" && "$dir_working" == "$QSM_RUN_DIR/stage2" && -f "$dir_runtime_tmp/.qsm-workflow-path" ]] || { echo "ERROR: resume requires a retained QSMxT run and workflow pointer" >&2; exit 1; }
-    echo "Resume: preserving Stage 2 inputs, outputs, and workflow cache"
-    ;;
-  *) echo "ERROR: invalid internal resume setting" >&2; exit 1 ;;
-esac
-
-qsm_resume_args=()
-if [[ "${QSM_RESUME:-0}" == 1 ]]; then
-  pointer="$dir_runtime_tmp/.qsm-workflow-path"
-  [[ ! -L "$pointer" ]] || { echo "ERROR: workflow pointer is a symbolic link" >&2; exit 1; }
-  workflow_path=$(cat "$pointer")
-  [[ "$workflow_path" =~ ^/working/tmp/tmpdir-[A-Za-z0-9]+$ ]] || { echo "ERROR: invalid saved workflow path" >&2; exit 1; }
-  workflow_host="$dir_runtime_tmp/${workflow_path##*/}"
-  [[ ! -L "$workflow_host" && -d "$workflow_host/bids" && -f "$workflow_host/.qsm-preparation-complete" ]] || { echo "ERROR: prepared workflow missing; automatic resume refused" >&2; exit 1; }
-  [[ "$(realpath -e "$workflow_host")" == "$(realpath -e "$dir_runtime_tmp")/${workflow_path##*/}" ]] || { echo "ERROR: workflow resolves outside the expected location" >&2; exit 1; }
-  qsm_resume_args=(--resume-workflow "$workflow_path")
-  echo "Validated retained workflow: $workflow_path"
+if [[ "${QSM_RESUME:-0}" != 0 ]]; then
+  echo "ERROR: portable QSMxT v4 integration supports fresh runs only; resume refused." >&2
+  exit 1
 fi
+apptainer_cleanenv_args=(--cleanenv)
+ClearStage2WorkingState
 
 # Disable --cleanenv only for STI (needed if you ever run MATLAB inside the container).
 if [[ "$qsm_only" == "true" ]]; then

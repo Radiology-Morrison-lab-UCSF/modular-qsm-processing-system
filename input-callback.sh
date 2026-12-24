@@ -193,7 +193,7 @@ echo "Running Stage 4: Sending Output to PACS"
 
 # # Save results to permanent location before cleanup
 # results_dir="/data/morrison/wip/eric/QSM-Project/ISMRM-Testing/PDa485-working/$(date +%Y%m%d_%H%M%S)"
-results_root="/data/morrison/wip/ghoncheh/1-QSM-Pipeline-Project/QSM-Pipeline-Results"
+results_root="${QSM_RESULTS_ROOT:-$HOME/QSM-Pipeline-Results}"
 mkdir -p "$results_root"
 results_dir="$results_root/$(date +%Y%m%d_%H%M%S)"
 mkdir "$results_dir"
